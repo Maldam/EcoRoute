@@ -1,0 +1,112 @@
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand"><span class="leaf">E</span><strong>EcoRoute</strong></div>
+    <button class="icon-button" type="button" (click)="showVehicle = true" aria-label="Fiche véhicule">
+      Véhicule
+    </button>
+  </header>
+
+  <main>
+    <div id="map" class="map" aria-label="Carte OpenStreetMap"></div>
+
+    <section class="search-panel" aria-label="Recherche d'itinéraire">
+      <div class="search-row">
+        <button class="locate" type="button" (click)="locateUser()" aria-label="Utiliser ma position">●</button>
+        <div class="search-field">
+          <label for="destination">Destination</label>
+          <input id="destination" [(ngModel)]="destinationQuery" (ngModelChange)="searchDestination()"
+                 placeholder="Rechercher une adresse..." autocomplete="off">
+        </div>
+        <button class="route-button" type="button" (click)="calculateRoute()">Itinéraire</button>
+      </div>
+
+      @if (destinations.length) {
+        <div class="results">
+          @for (result of destinations; track result.lat + ':' + result.lon) {
+            <button type="button" (click)="selectDestination(result)">{{ result.name }}</button>
+          }
+        </div>
+      }
+
+      <div class="mode-row">
+        <button type="button" [class.active]="beginner" (click)="beginner = !beginner">
+          Débutant
+        </button>
+        <button type="button" [class.active]="ecoMode" (click)="ecoMode = !ecoMode">
+          Écologique
+        </button>
+        @if (beginner) {
+          <select [(ngModel)]="beginnerLevel" aria-label="Niveau débutant">
+            <option value="light">Débutant léger</option>
+            <option value="normal">Débutant normal</option>
+            <option value="maximum">Débutant maximum</option>
+          </select>
+        }
+      </div>
+    </section>
+
+    @if (error) {
+      <div class="notice error">{{ error }}</div>
+    }
+    @if (isLoading) {
+      <div class="notice">Calcul de l’itinéraire…</div>
+    }
+
+    @if (routes.length) {
+      <section class="route-cards">
+        @for (route of routes; track $index) {
+          <button class="route-card" [class.selected]="selectedRoute === $index" type="button"
+                  (click)="selectRoute($index)">
+            <span class="route-title">ITINÉRAIRE {{ route.kind.toUpperCase() }}</span>
+            <strong>{{ route.distanceKm.toFixed(1) }} km · {{ formatDuration(route.durationMin) }}</strong>
+            <span>Carburant : {{ routeCosts[$index].fuel | number:'1.2-2' }} €</span>
+            <span>Total estimé : {{ routeCosts[$index].total | number:'1.2-2' }} €</span>
+            <span>CO₂ estimé : {{ routeCosts[$index].emissionsKg | number:'1.1-1' }} kg</span>
+          </button>
+        }
+        @if (beginner) {
+          <div class="note">Analyse débutante : le MVP ne confirme pas encore les virages difficiles ni les priorités de droite.</div>
+        }
+      </section>
+    }
+  </main>
+
+  @if (showVehicle) {
+    <div class="dialog-backdrop" (click)="showVehicle = false">
+      <section class="vehicle-dialog" (click)="$event.stopPropagation()" aria-label="Fiche véhicule">
+        <div class="dialog-head">
+          <h2>Fiche véhicule</h2>
+          <button type="button" (click)="showVehicle = false" aria-label="Fermer">×</button>
+        </div>
+        <div class="form-grid">
+          <label>Marque<input [(ngModel)]="vehicle.brand"></label>
+          <label>Modèle<input [(ngModel)]="vehicle.model"></label>
+          <label>Année<input type="number" [(ngModel)]="vehicle.year"></label>
+          <label>Motorisation<input [(ngModel)]="vehicle.engine"></label>
+          <label>Carburant
+            <select [(ngModel)]="vehicle.fuelType">
+              <option value="essence">Essence</option>
+              <option value="diesel">Diesel</option>
+              <option value="gpl">GPL</option>
+              <option value="electrique">Électrique</option>
+            </select>
+          </label>
+          <label>Consommation (L/100 km)<input type="number" min="0" step="0.1" [(ngModel)]="vehicle.consumption"></label>
+          <label>Prix du carburant (€/L)<input type="number" min="0" step="0.01" [(ngModel)]="vehicle.fuelPrice"></label>
+        </div>
+        <h3>Coûts d’usure</h3>
+        <label class="toggle"><input type="checkbox" [(ngModel)]="vehicle.wearEnabled"> Inclure l’usure estimée</label>
+        <div class="form-grid">
+          <label>Pneus (€)<input type="number" [(ngModel)]="vehicle.tiresCost"></label>
+          <label>Pneus durée (km)<input type="number" [(ngModel)]="vehicle.tiresLifeKm"></label>
+          <label>Entretien (€)<input type="number" [(ngModel)]="vehicle.maintenanceCost"></label>
+          <label>Entretien durée (km)<input type="number" [(ngModel)]="vehicle.maintenanceLifeKm"></label>
+          <label>Freins (€)<input type="number" [(ngModel)]="vehicle.brakeCost"></label>
+          <label>Freins durée (km)<input type="number" [(ngModel)]="vehicle.brakeLifeKm"></label>
+          <label>Dépréciation (€/km)<input type="number" step="0.01" [(ngModel)]="vehicle.depreciationCostPerKm"></label>
+        </div>
+        <button class="save-button" type="button" (click)="saveVehicle()">Enregistrer localement</button>
+      </section>
+    </div>
+  }
+</div>
