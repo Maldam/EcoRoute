@@ -1,0 +1,148 @@
+name: Build Belgium offline routing pack
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/build-belgium-routing-pack.yml
+      - scripts/prepare-offline-site-data.js
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Valhalla driving graph
+        env:
+          VALHALLA_IMAGE: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/belgium"
+          mkdir -p "$work/BE_valhalla"
+          curl --fail --location --retry 3 \
+            https://download.geofabrik.de/europe/belgium-latest.osm.pbf \
+            --output "$work/BE.osm.pbf"
+
+          docker run --rm -v "$work:/custom_files" --entrypoint valhalla_build_config \
+            "$VALHALLA_IMAGE" \
+            --mjolnir-tile-dir /custom_files/BE_valhalla \
+            --mjolnir-tile-extract /custom_files/BE_valhalla/valhalla_tiles.tar \
+            --mjolnir-timezone /custom_files/BE_valhalla/tz_world.sqlite \
+            --mjolnir-admin /custom_files/BE_valhalla/admins.sqlite \
+            > "$work/BE_valhalla.json"
+          jq '.mjolnir.include_bicycle = false
+            | .mjolnir.include_pedestrian = false
+            | .additional_data = (.additional_data // {})
+            | .additional_data.elevation = ""' \
+            "$work/BE_valhalla.json" > "$work/BE_valhalla/config.json"
+
+          docker run --rm -v "$work:/custom_files" --entrypoint valhalla_build_tiles \
+            "$VALHALLA_IMAGE" \
+            -c /custom_files/BE_valhalla/config.json /custom_files/BE.osm.pbf
+          tar -cf "$work/BE_routing.tar" -C "$work/BE_valhalla" .
+          routing_uncompressed_size="$(stat -c%s "$work/BE_routing.tar")"
+          echo "ROUTING_UNCOMPRESSED_SIZE=$routing_uncompressed_size" >> "$GITHUB_ENV"
+          gzip -1 "$work/BE_routing.tar"
+          rm -rf "$work/BE_valhalla"
+
+      - name: Build offline vector basemap
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/belgium"
+          git clone --depth 1 https://github.com/protomaps/basemaps.git "$work/basemaps-source"
+          docker build -t ecoroute-protomaps "$work/basemaps-source/tiles"
+          docker run --rm \
+            -e JAVA_TOOL_OPTIONS="-Xmx3g" \
+            -v "$work:/tiles/data" \
+            ecoroute-protomaps \
+            --area=belgium \
+            --osm-path=data/BE.osm.pbf \
+            --output=data/BE.pmtiles \
+            --force
+
+      - name: Publish versioned release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/belgium"
+          routing_compressed_size="$(stat -c%s "$work/BE_routing.tar.gz")"
+          basemap_size="$(stat -c%s "$work/BE.pmtiles")"
+          estimated_site_size=$((routing_compressed_size + basemap_size + 30000000))
+          if [ "$estimated_site_size" -gt 900000000 ]; then
+            echo "::error::Offline data plus the application exceeds the 900 MB GitHub Pages safety limit."
+            exit 1
+          fi
+          ROUTING_COMPRESSED_SIZE="$routing_compressed_size" \
+          BASEMAP_SIZE="$basemap_size" \
+          node -e "require('fs').writeFileSync('$work/manifest.json', JSON.stringify({
+            routing: {
+              url: 'https://github.com/Maldam/EcoRoute/releases/download/offline-belgium-v1/BE_routing.tar.gz',
+              compressedSize: Number(process.env.ROUTING_COMPRESSED_SIZE),
+              uncompressedSize: Number(process.env.ROUTING_UNCOMPRESSED_SIZE)
+            },
+            basemap: {
+              url: 'https://github.com/Maldam/EcoRoute/releases/download/offline-belgium-v1/BE.pmtiles',
+              size: Number(process.env.BASEMAP_SIZE)
+            },
+            attribution: '© OpenStreetMap contributors, ODbL; © OpenMapTiles'
+          }, null, 2))"
+          if gh release view offline-belgium-v1 --repo Maldam/EcoRoute >/dev/null 2>&1; then
+            gh release upload offline-belgium-v1 \
+              "$work/BE_routing.tar.gz" "$work/BE.pmtiles" "$work/manifest.json" \
+              --clobber --repo Maldam/EcoRoute
+          else
+            gh release create offline-belgium-v1 \
+              "$work/BE_routing.tar.gz" "$work/BE.pmtiles" "$work/manifest.json" \
+              --title "EcoRoute — données hors ligne Belgique" \
+              --notes "Carte vectorielle et graphe routier automobile, générés depuis les données OpenStreetMap de Geofabrik. © OpenStreetMap contributors, ODbL; © OpenMapTiles."
+          fi
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build website with offline data
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          node scripts/prepare-offline-site-data.js \
+            "$RUNNER_TEMP/belgium" dist/offline-data
+          site_size="$(du -sb dist | cut -f1)"
+          if [ "$site_size" -gt 900000000 ]; then
+            echo "::error::The deployed site plus offline data exceeds the 900 MB safety limit."
+            exit 1
+          fi
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

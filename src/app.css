@@ -92,6 +92,13 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
 .search li button { width: 100%; border: 0; background: transparent; text-align: left; padding: 9px; border-radius: 8px; color: #334155; }
 .search li button:hover { background: #f1f5f9; }
 .error { margin-bottom: 8px; border-left: 4px solid #dc2626; background: #fff1f2; color: #991b1b; border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+.offline-card { display: grid; gap: 6px; margin: 8px 0; border: 1px solid #dbe3ec; border-radius: 12px; background: #f8fafc; padding: 10px; font-size: 13px; }
+.offline-card > span, .offline-card small { color: #64748b; }
+.offline-card small { line-height: 1.35; }
+.offline-card progress { width: 100%; height: 8px; accent-color: #16a34a; }
+.offline-toggle { display: flex; align-items: center; gap: 8px; }
+.offline-install, .offline-remove { justify-self: start; min-height: 36px; border: 1px solid #dbe3ec; border-radius: 9px; background: #fff; padding: 7px 10px; }
+.offline-install { border: 0; background: #16a34a; color: #fff; font-weight: 700; }
 .instruction { display: flex; align-items: center; gap: 10px; border-radius: 12px; background: #ecfdf5; padding: 12px; margin-bottom: 8px; }
 .instruction button { border: 0; background: #fff; border-radius: 50%; width: 42px; height: 42px; }
 .instruction div { display: flex; flex-direction: column; }

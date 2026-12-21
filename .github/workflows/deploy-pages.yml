@@ -29,6 +29,26 @@ jobs:
         run: npm ci
       - name: Build
         run: npm run build
+      - name: Add published offline data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view offline-belgium-v1 --repo Maldam/EcoRoute >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/offline-data"
+            gh release download offline-belgium-v1 \
+              --repo Maldam/EcoRoute \
+              --dir "$RUNNER_TEMP/offline-data"
+            node scripts/prepare-offline-site-data.js \
+              "$RUNNER_TEMP/offline-data" dist/offline-data
+            site_size="$(du -sb dist | cut -f1)"
+            if [ "$site_size" -gt 900000000 ]; then
+              echo "::error::The deployed site plus offline data exceeds the 900 MB safety limit."
+              exit 1
+            fi
+          else
+            echo "Belgium offline data has not been published yet."
+          fi
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact

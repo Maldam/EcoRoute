@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "predev": "node scripts/copy-valhalla-assets.js",
     "build": "vite build",
+    "prebuild": "node scripts/copy-valhalla-assets.js",
     "preview": "vite preview",
     "test": "vitest run"
   },
@@ -17,6 +19,9 @@
   },
   "dependencies": {
     "@tomickigrzegorz/leaflet-rotate": "^0.3.0",
-    "leaflet": "^1.9.4"
+    "leaflet": "^1.9.4",
+    "pmtiles": "^4.5.0",
+    "protomaps-leaflet": "^5.1.0",
+    "valhalla-wasm": "^0.1.0"
   }
 }

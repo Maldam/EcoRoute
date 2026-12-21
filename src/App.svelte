@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import L from 'leaflet';
+  import * as protomapsL from 'protomaps-leaflet';
   import '@tomickigrzegorz/leaflet-rotate';
   import '@tomickigrzegorz/leaflet-rotate/css';
   import 'leaflet/dist/leaflet.css';
@@ -13,9 +14,18 @@
   } from './lib/route.js';
   import { calculateTripCosts, estimateCo2 } from './lib/costs.js';
   import { loadJson, saveJson } from './lib/storage.js';
+  import {
+    createOfflineRoute,
+    downloadOfflinePack,
+    getOfflineRoutingStatus,
+    loadOfflineBasemap,
+    removeOfflinePack,
+  } from './lib/offline.js';
 
   let mapElement;
   let map;
+  let onlineBasemapLayer;
+  let offlineBasemapLayer;
   let locationMarker;
   let destinationMarker;
   let lastHeading = null;
@@ -37,6 +47,11 @@
   let mode = 'fast';
   let sensitivity = 'intermediate';
   let showVehicles = false;
+  let offlineStatus = { supported: false, installed: false };
+  let useOfflineRouting = false;
+  let downloadingOfflinePack = false;
+  let downloadProgress = 0;
+  let downloadController;
 
   const defaultVehicle = {
     name: 'Voiture actuelle',
@@ -55,6 +70,7 @@
   $: co2 = selectedRoute ? estimateCo2(selectedRoute.distance, vehicle) : 0;
 
   onMount(() => {
+    window.L = L;
     map = L.map(mapElement, {
       zoomControl: true,
       rotate: true,
@@ -63,20 +79,95 @@
       touchRotate: false,
       rotateControl: false,
     }).setView([50.8467, 4.3528], 7);
-    L.tileLayer(
+    onlineBasemapLayer = L.tileLayer(
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
       {
         maxZoom: 19,
         attribution: '&copy; Esri &copy; OpenStreetMap contributors',
       },
-    ).addTo(map);
+    );
+    onlineBasemapLayer.addTo(map);
     map.on('click', (event) => onMapClick(event));
+    refreshOfflineStatus();
     window.requestAnimationFrame(() => map.invalidateSize());
     return () => {
       if (watchId) navigator.geolocation.clearWatch(watchId);
+      downloadController?.abort();
       map?.remove();
     };
   });
+
+  async function refreshOfflineStatus() {
+    try {
+      offlineStatus = await getOfflineRoutingStatus();
+      if (offlineStatus.installed) {
+        try {
+          await showOfflineBasemap();
+        } catch (basemapError) {
+          offlineStatus = { ...offlineStatus, installed: false };
+          throw basemapError;
+        }
+      }
+    } catch (statusError) {
+      error = `Chargement des données hors ligne impossible : ${statusError.message}`;
+    }
+  }
+
+  async function showOfflineBasemap() {
+    const source = await loadOfflineBasemap();
+    if (onlineBasemapLayer && map.hasLayer(onlineBasemapLayer)) {
+      map.removeLayer(onlineBasemapLayer);
+    }
+    if (offlineBasemapLayer) map.removeLayer(offlineBasemapLayer);
+    offlineBasemapLayer = protomapsL.leafletLayer({
+      url: source,
+      flavor: 'light',
+      lang: 'fr',
+      attribution: '&copy; OpenStreetMap contributors &copy; OpenMapTiles',
+    }).addTo(map);
+  }
+
+  function showOnlineBasemap() {
+    if (offlineBasemapLayer && map.hasLayer(offlineBasemapLayer)) {
+      map.removeLayer(offlineBasemapLayer);
+    }
+    if (onlineBasemapLayer && !map.hasLayer(onlineBasemapLayer)) {
+      onlineBasemapLayer.addTo(map);
+    }
+  }
+
+  async function installOfflinePack() {
+    downloadingOfflinePack = true;
+    downloadProgress = 0;
+    downloadController = new AbortController();
+    error = '';
+    try {
+      await downloadOfflinePack({
+        signal: downloadController.signal,
+        onProgress: (progress) => { downloadProgress = progress; },
+      });
+      await refreshOfflineStatus();
+      status = 'Carte et routage hors ligne installés';
+    } catch (downloadError) {
+      if (downloadError.name !== 'AbortError') error = downloadError.message;
+    } finally {
+      downloadingOfflinePack = false;
+      downloadController = null;
+    }
+  }
+
+  async function uninstallOfflinePack() {
+    if (!window.confirm('Supprimer les données de routage hors ligne de la Belgique ?')) return;
+    try {
+      await removeOfflinePack();
+      offlineStatus = { ...offlineStatus, installed: false, size: 0 };
+      useOfflineRouting = false;
+      showOnlineBasemap();
+      status = 'Données hors ligne supprimées';
+    } catch (removeError) {
+      error = `Suppression impossible : ${removeError.message}`;
+    }
+  }
 
   function locate() {
     if (!navigator.geolocation) {
@@ -205,6 +296,12 @@
       return;
     }
     error = '';
+    const offline = useOfflineRouting || !navigator.onLine ||
+      (isNavigating && selectedRoute?.source === 'offline');
+    if (offline) {
+      await calculateOfflineRoute();
+      return;
+    }
     status = 'Calcul des itinéraires…';
     try {
       const url =
@@ -219,8 +316,50 @@
       chooseRoute(recommendRoute(routes));
       status = `${routes.length} itinéraire${routes.length > 1 ? 's' : ''} trouvé${routes.length > 1 ? 's' : ''}`;
     } catch (requestError) {
+      if (offlineStatus.installed) {
+        await calculateOfflineRoute();
+        return;
+      }
       error = requestError.message;
       status = 'Erreur de calcul';
+    }
+  }
+
+  async function calculateOfflineRoute() {
+    if (!offlineStatus.installed) {
+      error = 'Installez d’abord le paquet de routage Belgique pour calculer sans connexion.';
+      status = 'Données hors ligne manquantes';
+      return;
+    }
+
+    status = 'Calcul hors ligne…';
+    let worker;
+    try {
+      const result = await new Promise((resolve, reject) => {
+        worker = new Worker(new URL('./lib/offline-router.worker.js', import.meta.url));
+        worker.addEventListener('message', (event) => {
+          if (event.data.progress) {
+            status = event.data.progress;
+            return;
+          }
+          if (event.data.success) resolve(event.data);
+          else reject(new Error(event.data.error || 'Le calcul hors ligne a échoué.'));
+        });
+        worker.addEventListener('error', (event) => reject(new Error(event.message)));
+        worker.postMessage({
+          start: origin,
+          end: [destination.longitude, destination.latitude],
+          regions: ['BE'],
+        });
+      });
+      routes = [createOfflineRoute(result)];
+      chooseRoute(routes[0]);
+      status = 'Itinéraire calculé hors ligne';
+    } catch (routeError) {
+      error = `Calcul hors ligne impossible : ${routeError.message}`;
+      status = 'Erreur de calcul hors ligne';
+    } finally {
+      worker?.terminate();
     }
   }
 
@@ -381,6 +520,29 @@
     </header>
 
     {#if error}<div class="error" role="alert">{error}</div>{/if}
+
+    <section class="offline-card" aria-label="Navigation hors ligne">
+      <strong>Navigation hors ligne</strong>
+      {#if !offlineStatus.supported}
+        <span>Ce navigateur ne permet pas le stockage nécessaire au routage hors ligne.</span>
+      {:else if offlineStatus.installed}
+        <span>Carte et routage Belgique prêts · {(offlineStatus.size / 1024 / 1024).toFixed(0)} Mo</span>
+        <label class="offline-toggle">
+          <input type="checkbox" bind:checked={useOfflineRouting} />
+          Utiliser le calcul hors ligne
+        </label>
+        <button type="button" class="offline-remove" on:click={uninstallOfflinePack}>Supprimer les données</button>
+      {:else if downloadingOfflinePack}
+        <span>Téléchargement du paquet Belgique : {downloadProgress}%</span>
+        <progress max="100" value={downloadProgress}></progress>
+        <button type="button" class="offline-remove" on:click={() => downloadController?.abort()}>Annuler</button>
+      {:else}
+        <span>La carte et les données de routage Belgique seront téléchargées une fois, de préférence en Wi-Fi.</span>
+        <button type="button" class="offline-install" on:click={installOfflinePack}>Télécharger le paquet Belgique</button>
+      {/if}
+      <small>La recherche d’adresse nécessite encore une connexion. Choisissez votre destination avant de passer hors ligne.</small>
+      <small>© OpenStreetMap contributors · ODbL · © OpenMapTiles</small>
+    </section>
 
     {#if navStep}
       <div class="instruction" aria-live="polite">

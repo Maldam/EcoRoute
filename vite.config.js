@@ -5,4 +5,7 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [svelte()],
   base: '/EcoRoute/',
+  worker: {
+    format: 'iife',
+  },
 })
