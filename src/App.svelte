@@ -1,6 +1,8 @@
 <script>
   import { onMount } from 'svelte';
   import L from 'leaflet';
+  import '@tomickigrzegorz/leaflet-rotate';
+  import '@tomickigrzegorz/leaflet-rotate/css';
   import 'leaflet/dist/leaflet.css';
   import {
     distanceFromRouteMeters,
@@ -16,6 +18,8 @@
   let map;
   let locationMarker;
   let destinationMarker;
+  let lastHeading = null;
+  let headingUp = true;
   let watchId;
   let routeProgressIndex = 0;
   let rerouting = false;
@@ -51,7 +55,14 @@
   $: co2 = selectedRoute ? estimateCo2(selectedRoute.distance, vehicle) : 0;
 
   onMount(() => {
-    map = L.map(mapElement, { zoomControl: true }).setView([50.8467, 4.3528], 7);
+    map = L.map(mapElement, {
+      zoomControl: true,
+      rotate: true,
+      dragRotate: false,
+      shiftKeyRotate: false,
+      touchRotate: false,
+      rotateControl: false,
+    }).setView([50.8467, 4.3528], 7);
     L.tileLayer(
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
       {
@@ -74,7 +85,12 @@
     }
     status = 'Recherche de la position…';
     navigator.geolocation.getCurrentPosition(
-      (position) => setOrigin(position.coords.latitude, position.coords.longitude, true),
+      (position) => setOrigin(
+        position.coords.latitude,
+        position.coords.longitude,
+        true,
+        position.coords.heading,
+      ),
       () => {
         error = 'Impossible d’obtenir votre position. Vérifiez les autorisations.';
         status = 'Position indisponible';
@@ -83,19 +99,47 @@
     );
   }
 
-  function setOrigin(latitude, longitude, recenter) {
+  function setOrigin(latitude, longitude, recenter, heading = null) {
     origin = [longitude, latitude];
     error = '';
     if (!isNavigating) status = 'Position détectée';
     if (locationMarker) locationMarker.setLatLng([latitude, longitude]);
-    else locationMarker = L.circleMarker([latitude, longitude], {
-      radius: 8,
-      color: '#ffffff',
-      weight: 2,
-      fillColor: '#2563eb',
-      fillOpacity: 1,
+    else locationMarker = L.marker([latitude, longitude], {
+      icon: L.divIcon({
+        className: 'vehicle-marker-icon',
+        html: '<div class="vehicle-arrow"><span></span></div>',
+        iconSize: [36, 36],
+        iconAnchor: [18, 18],
+      }),
+      rotation: 0,
+      rotateWithView: true,
+      keyboard: false,
+      zIndexOffset: 1000,
     }).addTo(map);
+    updateVehicleHeading(heading);
     if (recenter) map.flyTo([latitude, longitude], 15);
+  }
+
+  function updateVehicleHeading(heading) {
+    if (typeof heading !== 'number' || !Number.isFinite(heading)) return;
+    lastHeading = heading;
+    if (locationMarker) {
+      locationMarker.options.rotation = heading;
+      locationMarker.update();
+    }
+    if (isNavigating && headingUp) {
+      map.setHeading(heading, { ease: 0.25, deadzone: 2 });
+    }
+  }
+
+  function toggleMapOrientation() {
+    headingUp = !headingUp;
+    if (headingUp) {
+      if (lastHeading !== null) map.setHeading(lastHeading, { ease: 0.25, deadzone: 2 });
+    } else {
+      map.stopHeadingUp();
+      map.setBearing(0);
+    }
   }
 
   function onMapClick(event) {
@@ -244,12 +288,20 @@
     if (origin) {
       updateRemainingRoute(origin);
       map.setView([origin[1], origin[0]], 17);
+      if (headingUp && lastHeading !== null) {
+        map.setHeading(lastHeading, { ease: 0.25, deadzone: 2 });
+      }
     }
     announceStep(navStep);
     status = 'Navigation active';
     watchId = navigator.geolocation?.watchPosition(
       (position) => {
-        setOrigin(position.coords.latitude, position.coords.longitude, false);
+        setOrigin(
+          position.coords.latitude,
+          position.coords.longitude,
+          false,
+          position.coords.heading,
+        );
         const currentPosition = [position.coords.longitude, position.coords.latitude];
         updateRemainingRoute(currentPosition);
         map.panTo([position.coords.latitude, position.coords.longitude], {
@@ -275,6 +327,9 @@
     isNavigating = false;
     navStep = null;
     status = 'Navigation arrêtée';
+    headingUp = true;
+    map.stopHeadingUp();
+    map.setBearing(0);
     if (watchId) navigator.geolocation.clearWatch(watchId);
     watchId = null;
   }
@@ -307,6 +362,18 @@
 
 <main class:driving={isNavigating}>
   <div bind:this={mapElement} class="map" aria-label="Carte interactive"></div>
+  {#if isNavigating}
+    <button
+      type="button"
+      class="compass-button"
+      on:click={toggleMapOrientation}
+      aria-label={headingUp ? 'Afficher la carte orientée vers le nord' : 'Suivre la direction du véhicule'}
+      title={headingUp ? 'Afficher le nord en haut' : 'Suivre la direction du véhicule'}
+    >
+      <span class="compass-icon" aria-hidden="true">{headingUp ? 'N' : '↑'}</span>
+      <span>{headingUp ? 'Nord' : 'Suivre'}</span>
+    </button>
+  {/if}
   <section class="panel" aria-label="Recherche et itinéraire">
     <header class="brand">
       <div><strong>EcoRoute</strong><span>{status}</span></div>

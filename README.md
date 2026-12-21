@@ -13,6 +13,8 @@ Prototype fonctionnel d’un GPS écologique et économique pour navigateur.
 - Recherche hors ligne visuelle limitée : la carte utilise le cache navigateur.
 - Instructions vocales du navigateur.
 - Détection indicative de sortie d’itinéraire.
+- Carte orientée par défaut selon le cap GPS pendant la navigation, avec bouton Nord.
+- Marqueur du véhicule en forme de flèche orientée selon sa direction.
 - Plusieurs véhicules enregistrés dans le stockage local.
 - Coûts carburant/énergie, usure et estimation CO₂.
 - Interface responsive adaptée au smartphone.
@@ -21,6 +23,7 @@ Prototype fonctionnel d’un GPS écologique et économique pour navigateur.
 
 - Svelte 5 et Vite : bundle léger et maintenance simple.
 - Leaflet : cartographie raster légère, compatible avec les PWA et GitHub Pages.
+- `@tomickigrzegorz/leaflet-rotate` : rotation de la carte et orientation véhicule.
 - OpenStreetMap : fond de carte libre.
 - Photon : recherche d’adresses, limité aux données Belgique dans l’interface.
 - OSRM public : routage automobile réel pour le prototype.
