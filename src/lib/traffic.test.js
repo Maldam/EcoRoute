@@ -31,11 +31,11 @@ describe('traffic helpers', () => {
     const routes = await fetchTomTomRoutes(
       [4, 50],
       { longitude: 5, latitude: 51 },
-      { apiKey: 'test-key', mode: 'fast' },
+      { apiKey: 'test-key', mode: 'fast', via: [[4.5, 50.5]] },
     );
     const requestUrl = new URL(fetch.mock.calls[0][0]);
 
-    expect(requestUrl.pathname).toContain('/calculateRoute/50,4:51,5/json');
+    expect(requestUrl.pathname).toContain('/calculateRoute/50,4:50.5,4.5:51,5/json');
     expect(requestUrl.searchParams.get('traffic')).toBe('true');
     expect(requestUrl.searchParams.get('departAt')).toBe('now');
     expect(routes[0].raw.geometry.coordinates).toEqual([[4, 50], [5, 51]]);

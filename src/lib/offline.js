@@ -48,6 +48,37 @@ export function createOfflineRoute(result) {
   };
 }
 
+export function combineOfflineRouteSegments(segments) {
+  if (
+    !Array.isArray(segments) ||
+    segments.length === 0 ||
+    segments.some((segment) => (
+      !segment?.success ||
+      segment.geometry?.type !== 'LineString' ||
+      segment.geometry.coordinates?.length < 2 ||
+      !Number.isFinite(segment.summary?.distance) ||
+      !Number.isFinite(segment.summary?.time)
+    ))
+  ) {
+    throw new Error('Le moteur hors ligne a renvoyé un segment invalide.');
+  }
+
+  return {
+    success: true,
+    geometry: {
+      type: 'LineString',
+      coordinates: segments.flatMap((segment, index) => (
+        index === 0 ? segment.geometry.coordinates : segment.geometry.coordinates.slice(1)
+      )),
+    },
+    instructions: segments.flatMap((segment) => segment.instructions ?? []),
+    summary: {
+      distance: segments.reduce((total, segment) => total + segment.summary.distance, 0),
+      time: segments.reduce((total, segment) => total + segment.summary.time, 0),
+    },
+  };
+}
+
 export async function getOfflineRoutingStatus() {
   if (!navigator.storage?.getDirectory) {
     return { supported: false, installed: false };

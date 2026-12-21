@@ -44,20 +44,27 @@
   let watchId;
   let routeProgressIndex = 0;
   let rerouting = false;
-  let searchTimer;
+  let searchTimers = {};
+  let searchVersions = {};
   let searchResults = [];
+  let originSearchResults = [];
   let destination = null;
   let origin = null;
+  let originIsCurrentLocation = true;
+  let stops = [];
+  let nextStopId = 1;
+  let draggedStopId = null;
   let routes = [];
   let selectedRoute = null;
   let status = 'Prêt';
   let error = '';
   let isNavigating = false;
   let searchText = '';
+  let originSearchText = '';
   let navStep = null;
   let mode = 'fast';
   let sensitivity = 'intermediate';
-  let activeTab = 'settings';
+  let activeTab = '';
   let offlineStatus = { supported: false, installed: false };
   let useOfflineRouting = false;
   let downloadingOfflinePack = false;
@@ -71,6 +78,7 @@
   let tomTomApiKey = '';
   const TRAFFIC_REFRESH_INTERVAL = 5 * 60 * 1000;
   const INCIDENT_REFRESH_INTERVAL = 15 * 60 * 1000;
+  const MAX_ROUTE_STOPS = 18;
 
   const defaultVehicle = {
     name: 'Voiture actuelle',
@@ -240,6 +248,7 @@
   }
 
   async function locate() {
+    clearCalculatedRoutes();
     status = 'Recherche de la position…';
     try {
       const position = await getCurrentPosition();
@@ -257,6 +266,10 @@
 
   function setOrigin(latitude, longitude, recenter, heading = null) {
     origin = [longitude, latitude];
+    originSearchText = 'Ma position';
+    originIsCurrentLocation = true;
+    originSearchResults = [];
+    cancelAddressSearch('origin');
     error = '';
     if (!isNavigating) status = 'Position détectée';
     if (locationMarker) locationMarker.setLatLng([latitude, longitude]);
@@ -274,6 +287,21 @@
     }).addTo(map);
     updateVehicleHeading(heading);
     if (recenter) map.flyTo([latitude, longitude], 15);
+  }
+
+  function chooseOrigin(result) {
+    clearCalculatedRoutes();
+    origin = [result.longitude, result.latitude];
+    originSearchText = result.label;
+    originIsCurrentLocation = false;
+    originSearchResults = [];
+    cancelAddressSearch('origin');
+    if (locationMarker) {
+      locationMarker.remove();
+      locationMarker = null;
+    }
+    error = '';
+    status = 'Départ défini';
   }
 
   function updateVehicleHeading(heading) {
@@ -303,7 +331,11 @@
   }
 
   function setDestination(longitude, latitude, label = 'Destination') {
+    clearCalculatedRoutes();
     destination = { longitude, latitude, label };
+    searchText = label;
+    searchResults = [];
+    cancelAddressSearch('destination');
     if (destinationMarker) destinationMarker.setLatLng([latitude, longitude]);
     else destinationMarker = L.circleMarker([latitude, longitude], {
       radius: 9,
@@ -314,41 +346,168 @@
     }).addTo(map);
   }
 
-  function searchDestination() {
-    window.clearTimeout(searchTimer);
-    if (searchText.trim().length < 3) {
-      searchResults = [];
+  function cancelAddressSearch(key) {
+    window.clearTimeout(searchTimers[key]);
+    searchVersions = {
+      ...searchVersions,
+      [key]: (searchVersions[key] ?? 0) + 1,
+    };
+  }
+
+  function searchAddresses(query, key, updateResults) {
+    window.clearTimeout(searchTimers[key]);
+    const version = (searchVersions[key] ?? 0) + 1;
+    searchVersions = { ...searchVersions, [key]: version };
+    if (query.trim().length < 3) {
+      updateResults([]);
       return;
     }
-    searchTimer = window.setTimeout(async () => {
-      try {
-        const endpoint =
-          'https://photon.komoot.io/api/?limit=6&lang=fr&bbox=2.54,49.48,6.40,51.51&q=' +
-          encodeURIComponent(searchText.trim());
-        const response = await fetch(endpoint);
-        if (!response.ok) throw new Error(`Recherche indisponible (${response.status})`);
-        const data = await response.json();
-        searchResults = data.features.map((feature) => ({
-          label: [
-            feature.properties.name,
-            feature.properties.housenumber,
-            feature.properties.street,
-            feature.properties.postcode,
-            feature.properties.city,
-          ].filter(Boolean).join(', '),
-          longitude: feature.geometry.coordinates[0],
-          latitude: feature.geometry.coordinates[1],
-        }));
-      } catch (requestError) {
-        error = requestError.message;
-      }
-    }, 350);
+
+    searchTimers = {
+      ...searchTimers,
+      [key]: window.setTimeout(async () => {
+        try {
+          const endpoint =
+            'https://photon.komoot.io/api/?limit=6&lang=fr&bbox=2.54,49.48,6.40,51.51&q=' +
+            encodeURIComponent(query.trim());
+          const response = await fetch(endpoint);
+          if (!response.ok) throw new Error(`Recherche indisponible (${response.status})`);
+          const data = await response.json();
+          if (searchVersions[key] !== version) return;
+          updateResults(data.features.map((feature) => ({
+            label: [
+              feature.properties.name,
+              feature.properties.housenumber,
+              feature.properties.street,
+              feature.properties.postcode,
+              feature.properties.city,
+            ].filter(Boolean).join(', '),
+            longitude: feature.geometry.coordinates[0],
+            latitude: feature.geometry.coordinates[1],
+          })));
+        } catch (requestError) {
+          if (searchVersions[key] === version) error = requestError.message;
+        }
+      }, 350),
+    };
+  }
+
+  function searchOrigin() {
+    clearCalculatedRoutes();
+    origin = null;
+    originIsCurrentLocation = false;
+    if (locationMarker) {
+      locationMarker.remove();
+      locationMarker = null;
+    }
+    searchAddresses(originSearchText, 'origin', (results) => {
+      originSearchResults = results;
+    });
+  }
+
+  function searchDestination() {
+    clearCalculatedRoutes();
+    destination = null;
+    if (destinationMarker) {
+      destinationMarker.remove();
+      destinationMarker = null;
+    }
+    searchAddresses(searchText, 'destination', (results) => {
+      searchResults = results;
+    });
+  }
+
+  function searchStop(stopId, event) {
+    clearCalculatedRoutes();
+    const query = event.currentTarget.value;
+    stops = stops.map((stop) => (
+      stop.id === stopId
+        ? { ...stop, location: null, searchText: query, searchResults: [] }
+        : stop
+    ));
+    searchAddresses(query, `stop-${stopId}`, (results) => {
+      stops = stops.map((stop) => (
+        stop.id === stopId ? { ...stop, searchResults: results } : stop
+      ));
+    });
   }
 
   function chooseSearchResult(result) {
-    searchText = result.label;
-    searchResults = [];
     setDestination(result.longitude, result.latitude, result.label);
+  }
+
+  function chooseStopResult(stopId, result) {
+    clearCalculatedRoutes();
+    stops = stops.map((stop) => (
+      stop.id === stopId
+        ? { ...stop, location: result, searchText: result.label, searchResults: [] }
+        : stop
+    ));
+    cancelAddressSearch(`stop-${stopId}`);
+    error = '';
+  }
+
+  function addStop() {
+    if (stops.length >= MAX_ROUTE_STOPS) return;
+    clearCalculatedRoutes();
+    stops = [...stops, {
+      id: nextStopId,
+      location: null,
+      searchText: '',
+      searchResults: [],
+    }];
+    nextStopId += 1;
+  }
+
+  function removeStop(stopId) {
+    clearCalculatedRoutes();
+    cancelAddressSearch(`stop-${stopId}`);
+    stops = stops.filter((stop) => stop.id !== stopId);
+  }
+
+  function reorderStops(fromId, toId) {
+    const fromIndex = stops.findIndex((stop) => stop.id === fromId);
+    const toIndex = stops.findIndex((stop) => stop.id === toId);
+    if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return;
+    clearCalculatedRoutes();
+    const reordered = [...stops];
+    const [moved] = reordered.splice(fromIndex, 1);
+    reordered.splice(toIndex, 0, moved);
+    stops = reordered;
+    draggedStopId = null;
+  }
+
+  function moveStop(stopId, offset) {
+    const index = stops.findIndex((stop) => stop.id === stopId);
+    const target = index + offset;
+    if (index < 0 || target < 0 || target >= stops.length) return;
+    reorderStops(stopId, stops[target].id);
+  }
+
+  function startDraggingStop(event, stopId) {
+    draggedStopId = stopId;
+    event.dataTransfer?.setData('text/plain', String(stopId));
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+  }
+
+  function dropStop(event, targetStopId) {
+    event.preventDefault();
+    const sourceStopId = Number(event.dataTransfer?.getData('text/plain'));
+    if (Number.isInteger(sourceStopId)) reorderStops(sourceStopId, targetStopId);
+  }
+
+  function clearCalculatedRoutes() {
+    routes = [];
+    selectedRoute = null;
+    if (map?.routeLayer) {
+      map.removeLayer(map.routeLayer);
+      map.routeLayer = null;
+    }
+    if (map?.trafficRouteLayer) {
+      map.removeLayer(map.trafficRouteLayer);
+      map.trafficRouteLayer = null;
+    }
+    clearTrafficIncidentLayer();
   }
 
   function onNetworkRestored() {
@@ -445,11 +604,18 @@
     useCurrentPosition = false,
   } = {}) {
     if (!destination) {
-      error = 'Choisissez une destination.';
+      error = searchText.trim()
+        ? 'Choisissez une adresse dans les suggestions pour l’arrivée.'
+        : 'Choisissez une destination.';
+      return;
+    }
+    if (stops.some((stop) => !stop.location)) {
+      error = 'Choisissez une adresse pour chaque arrêt ou supprimez les arrêts vides.';
       return;
     }
     if (useCurrentPosition) {
       if (locatingForRoute) return;
+      clearCalculatedRoutes();
       locatingForRoute = true;
       status = 'Recherche de votre position…';
       try {
@@ -468,13 +634,20 @@
         locatingForRoute = false;
       }
     } else if (!origin) {
-      error = 'Détectez votre position avant de calculer un itinéraire.';
+      error = originSearchText.trim()
+        ? 'Choisissez une adresse dans les suggestions pour le départ.'
+        : 'Détectez votre position avant de calculer un itinéraire.';
       return;
     }
     error = '';
+    const routeWaypoints = [
+      origin,
+      ...stops.map((stop) => [stop.location.longitude, stop.location.latitude]),
+      [destination.longitude, destination.latitude],
+    ];
     const offline = useOfflineRouting || !navigator.onLine;
     if (offline) {
-      await calculateOfflineRoute();
+      await calculateOfflineRoute(routeWaypoints);
       return;
     }
     if (trafficRefreshInProgress) return;
@@ -485,7 +658,11 @@
       let trafficWarning = '';
       if (tomTomApiKey) {
         try {
-          routes = await fetchTomTomRoutes(origin, destination, { apiKey: tomTomApiKey, mode });
+          routes = await fetchTomTomRoutes(origin, destination, {
+            apiKey: tomTomApiKey,
+            mode,
+            via: routeWaypoints.slice(1, -1),
+          });
           usedTomTom = true;
         } catch (tomTomError) {
           if (trafficRefresh) {
@@ -500,9 +677,10 @@
       }
 
       if (!usedTomTom) {
+        const coordinates = routeWaypoints.map((point) => point.join(',')).join(';');
         const url =
           'https://router.project-osrm.org/route/v1/driving/' +
-          `${origin[0]},${origin[1]};${destination.longitude},${destination.latitude}` +
+          coordinates +
           '?alternatives=true&steps=true&overview=full&geometries=geojson';
         const response = await fetch(url);
         if (!response.ok) throw new Error(`Calcul impossible (${response.status})`);
@@ -548,7 +726,7 @@
       }
     } catch (requestError) {
       if (offlineStatus.installed) {
-        await calculateOfflineRoute();
+        await calculateOfflineRoute(routeWaypoints);
         return;
       }
       error = requestError.message;
@@ -558,7 +736,7 @@
     }
   }
 
-  async function calculateOfflineRoute() {
+  async function calculateOfflineRoute(routeWaypoints) {
     if (!offlineStatus.installed) {
       error = 'Installez d’abord le paquet de routage Belgique pour calculer sans connexion.';
       status = 'Données hors ligne manquantes';
@@ -580,8 +758,7 @@
         });
         worker.addEventListener('error', (event) => reject(new Error(event.message)));
         worker.postMessage({
-          start: origin,
-          end: [destination.longitude, destination.latitude],
+          waypoints: routeWaypoints,
           regions: ['BE'],
         });
       });
@@ -799,13 +976,13 @@
             type="button"
             class:active={activeTab === 'settings'}
             aria-pressed={activeTab === 'settings'}
-            on:click={() => activeTab = 'settings'}
+            on:click={() => activeTab = activeTab === 'settings' ? '' : 'settings'}
           >Paramètres</button>
           <button
             type="button"
             class:active={activeTab === 'vehicle'}
             aria-pressed={activeTab === 'vehicle'}
-            on:click={() => activeTab = 'vehicle'}
+            on:click={() => activeTab = activeTab === 'vehicle' ? '' : 'vehicle'}
           >Véhicule</button>
         </nav>
       {/if}
@@ -888,16 +1065,123 @@
         <button type="button" on:click={() => announceStep(navStep)}>🔊</button>
         <div><strong>{navStep.maneuver?.instruction ?? 'Continuez tout droit'}</strong><span>{formatDistance(navStep.distance)}</span></div>
       </div>
-    {:else}
-      <div class="search">
-        <input bind:value={searchText} on:input={searchDestination} placeholder="Rechercher une adresse en Belgique" aria-label="Adresse de destination" />
-        {#if searchResults.length}
-          <ul>
-            {#each searchResults as result}
-              <li><button type="button" on:click={() => chooseSearchResult(result)}>{result.label}</button></li>
-            {/each}
-          </ul>
-        {/if}
+    {/if}
+
+    {#if !isNavigating}
+      <div class="route-planner">
+        <div class="place-field">
+          <label for="origin-search">Départ</label>
+          <div class="place-input-row">
+            <div class="search">
+              <input
+                id="origin-search"
+                bind:value={originSearchText}
+                on:input={searchOrigin}
+                placeholder="Adresse ou position actuelle"
+                aria-label="Adresse de départ"
+              />
+              {#if originSearchResults.length}
+                <ul>
+                  {#each originSearchResults as result}
+                    <li><button type="button" on:click={() => chooseOrigin(result)}>{result.label}</button></li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+            <button type="button" class="location-button" on:click={locate} aria-label="Utiliser ma position actuelle">
+              Ma position
+            </button>
+          </div>
+        </div>
+
+        {#each stops as stop, index (stop.id)}
+          <div
+            class="stop-item"
+            class:dragging={draggedStopId === stop.id}
+            role="group"
+            aria-label={`Arrêt ${index + 1}`}
+            on:dragover={(event) => event.preventDefault()}
+            on:drop={(event) => dropStop(event, stop.id)}
+          >
+            <button
+              type="button"
+              class="drag-handle"
+              draggable="true"
+              aria-label={`Faire glisser l’arrêt ${index + 1}`}
+              title="Glisser pour réordonner"
+              on:dragstart={(event) => startDraggingStop(event, stop.id)}
+              on:dragend={() => draggedStopId = null}
+            >⠿</button>
+            <div class="place-field">
+              <label for={`stop-${stop.id}`}>Arrêt {index + 1}</label>
+              <div class="search">
+                <input
+                  id={`stop-${stop.id}`}
+                  value={stop.searchText}
+                  on:input={(event) => searchStop(stop.id, event)}
+                  placeholder="Rechercher une adresse"
+                  aria-label={`Adresse de l’arrêt ${index + 1}`}
+                />
+                {#if stop.searchResults.length}
+                  <ul>
+                    {#each stop.searchResults as result}
+                      <li><button type="button" on:click={() => chooseStopResult(stop.id, result)}>{result.label}</button></li>
+                    {/each}
+                  </ul>
+                {/if}
+              </div>
+            </div>
+            <div class="stop-controls">
+              <button
+                type="button"
+                disabled={index === 0}
+                aria-label={`Monter l’arrêt ${index + 1}`}
+                on:click={() => moveStop(stop.id, -1)}
+              >↑</button>
+              <button
+                type="button"
+                disabled={index === stops.length - 1}
+                aria-label={`Descendre l’arrêt ${index + 1}`}
+                on:click={() => moveStop(stop.id, 1)}
+              >↓</button>
+              <button
+                type="button"
+                class="remove-stop"
+                aria-label={`Supprimer l’arrêt ${index + 1}`}
+                on:click={() => removeStop(stop.id)}
+              >×</button>
+            </div>
+          </div>
+        {/each}
+
+        <button
+          type="button"
+          class="add-stop"
+          disabled={stops.length >= MAX_ROUTE_STOPS}
+          on:click={addStop}
+        >
+          {stops.length >= MAX_ROUTE_STOPS ? 'Maximum de 18 arrêts atteint' : '+ Ajouter un arrêt'}
+        </button>
+
+        <div class="place-field">
+          <label for="destination-search">Arrivée</label>
+          <div class="search">
+            <input
+              id="destination-search"
+              bind:value={searchText}
+              on:input={searchDestination}
+              placeholder="Rechercher une adresse en Belgique"
+              aria-label="Adresse d’arrivée"
+            />
+            {#if searchResults.length}
+              <ul>
+                {#each searchResults as result}
+                  <li><button type="button" on:click={() => chooseSearchResult(result)}>{result.label}</button></li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        </div>
       </div>
     {/if}
 
@@ -942,20 +1226,15 @@
           <select bind:value={sensitivity}><option value="light">Légère</option><option value="intermediate">Intermédiaire</option><option value="strong">Renforcée</option></select>
         </label>
       {/if}
-      <div class="actions">
-        <button type="button" class="location-button" on:click={locate} aria-label="Détecter ma position" title="Détecter ma position">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="3"></circle>
-            <circle cx="12" cy="12" r="7"></circle>
-            <path d="M12 2v3M22 12h-3M12 22v-3M2 12h3"></path>
-          </svg>
-          <span>Ma position</span>
-        </button>
+      <div class="actions route-actions">
         <button
           type="button"
           class="primary"
           disabled={locatingForRoute}
-          on:click={() => calculateRoutes({ useCurrentPosition: true })}
+          on:click={() => calculateRoutes({
+            useCurrentPosition: originIsCurrentLocation ||
+              (!origin && !originSearchText.trim()),
+          })}
         >
           {locatingForRoute ? 'Localisation…' : 'Calculer'}
         </button>

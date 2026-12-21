@@ -124,13 +124,18 @@ async function fetchTomTomJson(url, signal) {
   return data;
 }
 
-export async function fetchTomTomRoutes(origin, destination, { apiKey, mode, signal }) {
+export async function fetchTomTomRoutes(
+  origin,
+  destination,
+  { apiKey, mode, signal, via = [] },
+) {
   if (!apiKey) throw new Error('La clé API TomTom n’est pas configurée.');
 
   const locations = [
-    `${origin[1]},${origin[0]}`,
-    `${destination.latitude},${destination.longitude}`,
-  ].join(':');
+    origin,
+    ...via,
+    [destination.longitude, destination.latitude],
+  ].map(([longitude, latitude]) => `${latitude},${longitude}`).join(':');
   const url = new URL(`${TOMTOM_API_BASE}/routing/1/calculateRoute/${locations}/json`);
   url.searchParams.set('key', apiKey);
   url.searchParams.set('routeType', mode === 'economical' ? 'eco' : 'fastest');

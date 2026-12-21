@@ -94,6 +94,21 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
 }
 .search li button { width: 100%; border: 0; background: transparent; text-align: left; padding: 9px; border-radius: 8px; color: #334155; }
 .search li button:hover { background: #f1f5f9; }
+.route-planner { display: grid; gap: 8px; margin: 8px 0; }
+.place-field { display: grid; min-width: 0; gap: 4px; }
+.place-field > label { color: #475569; font-size: 12px; font-weight: 700; }
+.place-input-row { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.place-input-row .location-button { min-height: 46px; border: 1px solid #dbe3ec; border-radius: 10px; background: #fff; padding: 8px 10px; color: #2563eb; font-size: 13px; }
+.place-input-row .search { min-width: 0; }
+.add-stop { justify-self: start; min-height: 34px; border: 0; border-radius: 8px; background: transparent; padding: 5px 8px; color: #2563eb; font-size: 13px; font-weight: 650; }
+.add-stop:disabled { color: #64748b; cursor: default; }
+.stop-item { display: grid; min-width: 0; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 6px; border: 1px solid #dbe3ec; border-radius: 10px; background: #f8fafc; padding: 7px; }
+.stop-item.dragging { opacity: 0.55; }
+.drag-handle { width: 30px; min-height: 38px; border: 1px solid #dbe3ec; border-radius: 8px; background: #fff; color: #64748b; cursor: grab; font-size: 18px; }
+.stop-controls { display: flex; flex-direction: column; gap: 2px; }
+.stop-controls button { min-width: 28px; min-height: 26px; border: 1px solid #dbe3ec; border-radius: 6px; background: #fff; color: #475569; line-height: 1; }
+.stop-controls button:disabled { opacity: 0.4; cursor: default; }
+.stop-controls button.remove-stop { color: #b91c1c; }
 .error { margin-bottom: 8px; border-left: 4px solid #dc2626; background: #fff1f2; color: #991b1b; border-radius: 8px; padding: 8px 10px; font-size: 13px; }
 .offline-card { display: grid; gap: 6px; margin: 8px 0; border: 1px solid #dbe3ec; border-radius: 12px; background: #f8fafc; padding: 10px; font-size: 13px; }
 .offline-card > span, .offline-card small { color: #64748b; }
@@ -122,6 +137,7 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
   min-height: 38px; border: 1px solid #dbe3ec; border-radius: 8px; background: #fff; padding: 6px 8px;
 }
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.actions.route-actions { grid-template-columns: 1fr; }
 .actions .primary, .start { border: 0; background: #16a34a; color: #fff; font-weight: 750; }
 .actions .location-button { display: flex; align-items: center; justify-content: center; gap: 8px; color: #2563eb; }
 .location-button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
