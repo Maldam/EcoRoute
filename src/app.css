@@ -67,6 +67,63 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
   backdrop-filter: blur(12px);
   padding: 14px;
 }
+.navigation-overlay {
+  position: absolute;
+  z-index: 1000;
+  top: 12px;
+  left: 12px;
+  width: min(440px, calc(100% - 24px));
+  overflow: hidden;
+  border: 1px solid rgb(15 23 42 / 10%);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 96%);
+  box-shadow: 0 8px 26px rgb(15 23 42 / 20%);
+  backdrop-filter: blur(12px);
+}
+.navigation-top { display: flex; gap: 6px; padding: 7px; }
+.navigation-summary {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  padding: 5px;
+  text-align: left;
+}
+.navigation-distance {
+  display: grid;
+  min-width: 62px;
+  min-height: 46px;
+  place-items: center;
+  border-radius: 10px;
+  background: #ecfdf5;
+  color: #166534;
+  font-size: 15px;
+  font-weight: 800;
+}
+.navigation-instruction { display: grid; min-width: 0; gap: 2px; }
+.navigation-instruction strong { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.navigation-instruction small { overflow: hidden; color: #64748b; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.navigation-expand { color: #64748b; font-size: 20px; font-weight: 600; }
+.navigation-stop {
+  width: 42px;
+  flex: 0 0 42px;
+  border: 0;
+  border-radius: 10px;
+  background: #fee2e2;
+  color: #991b1b;
+  font-size: 26px;
+  line-height: 1;
+}
+.navigation-details { display: grid; gap: 9px; border-top: 1px solid #e2e8f0; padding: 10px 14px 14px; }
+.navigation-details > div { display: grid; gap: 2px; }
+.navigation-details small { color: #64748b; font-size: 11px; }
+.navigation-details strong { font-size: 13px; }
+.navigation-speak { justify-self: start; min-height: 36px; border: 1px solid #dbe3ec; border-radius: 9px; background: #fff; padding: 7px 10px; }
 .brand { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .brand div { display: flex; flex-direction: column; }
 .brand strong { font-size: 20px; }
@@ -98,6 +155,10 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
 .place-field { display: grid; min-width: 0; gap: 4px; }
 .place-field > label { color: #475569; font-size: 12px; font-weight: 700; }
 .place-input-row { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.place-input-row.origin-input-row { grid-template-columns: 30px minmax(0, 1fr) auto; }
+.destination-input-row { display: grid; min-width: 0; grid-template-columns: 30px minmax(0, 1fr); gap: 6px; }
+.drop-target { outline: 2px dashed #16a34a; outline-offset: 2px; }
+.endpoint-drag-handle { align-self: stretch; min-height: 46px; }
 .place-input-row .location-button { min-height: 46px; border: 1px solid #dbe3ec; border-radius: 10px; background: #fff; padding: 8px 10px; color: #2563eb; font-size: 13px; }
 .place-input-row .search { min-width: 0; }
 .add-stop { justify-self: start; min-height: 34px; border: 0; border-radius: 8px; background: transparent; padding: 5px 8px; color: #2563eb; font-size: 13px; font-weight: 650; }
@@ -153,9 +214,30 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
 .vehicles { display: grid; gap: 7px; margin: 8px 0; border-radius: 12px; background: #f8fafc; padding: 10px; }
 .vehicles label { display: grid; grid-template-columns: 1fr 150px; align-items: center; font-size: 13px; }
 .vehicle-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+.saved-place-settings { display: grid; gap: 8px; margin: 8px 0; border: 1px solid #dbe3ec; border-radius: 12px; background: #f8fafc; padding: 10px; }
+.saved-place-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.saved-place-heading .offline-install { min-height: 32px; }
+.saved-place-form { display: grid; gap: 6px; }
+.saved-place-form > label { color: #475569; font-size: 12px; font-weight: 700; }
+.saved-place-form > input, .saved-place-form select { width: 100%; min-height: 40px; border: 1px solid #ccd6e3; border-radius: 9px; background: #fff; padding: 7px 9px; }
+.saved-place-form .search input { min-height: 40px; }
+.saved-place-form-actions { display: flex; gap: 6px; }
+.saved-place-form-actions button { min-height: 36px; }
+.saved-place-list { display: grid; gap: 5px; list-style: none; margin: 0; padding: 0; }
+.saved-place-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-radius: 8px; background: #fff; padding: 7px 9px; }
+.saved-place-list li > span { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; align-items: baseline; font-size: 13px; }
+.saved-place-list li strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved-place-list li small { grid-column: 2; overflow: hidden; color: #64748b; text-overflow: ellipsis; white-space: nowrap; }
+.remove-saved-place { min-width: 30px; min-height: 30px; border: 0; border-radius: 7px; background: #fff1f2; color: #991b1b; font-size: 20px; }
+.saved-place-empty { color: #64748b; font-size: 12px; }
+.saved-place-shortcuts { display: flex; gap: 7px; overflow-x: auto; margin: 8px 0; padding: 2px 1px 5px; }
+.saved-place-shortcuts button { display: grid; min-width: 74px; max-width: 104px; min-height: 66px; flex: 0 0 auto; justify-items: center; align-content: center; gap: 2px; border: 1px solid #dbe3ec; border-radius: 11px; background: #fff; padding: 6px 9px; color: #334155; }
+.saved-place-shortcuts button span { font-size: 21px; line-height: 1.1; }
+.saved-place-shortcuts button strong { max-width: 100%; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 640px) {
   .panel { top: auto; bottom: 8px; left: 8px; width: calc(100% - 16px); max-height: 52%; }
-  .driving .panel { max-height: 36%; }
   .modes button { min-height: 42px; }
   .compass-button { top: 12px; right: 12px; }
+  .driving .compass-button { top: 88px; }
+  .navigation-overlay { top: 8px; left: 8px; width: min(440px, calc(100% - 16px)); }
 }

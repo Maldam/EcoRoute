@@ -54,13 +54,22 @@
   let stops = [];
   let nextStopId = 1;
   let draggedStopId = null;
+  let draggedWaypointKey = null;
   let routes = [];
   let selectedRoute = null;
   let status = 'Prêt';
   let error = '';
   let isNavigating = false;
+  let showNavigationDetails = false;
   let searchText = '';
   let originSearchText = '';
+  let savedPlaces = loadJson('ecoroute-saved-places', []);
+  let savedPlaceName = '';
+  let savedPlaceAddress = '';
+  let savedPlaceLocation = null;
+  let savedPlaceIcon = '🏠';
+  let savedPlaceResults = [];
+  let showSavedPlaceForm = false;
   let navStep = null;
   let mode = 'fast';
   let sensitivity = 'intermediate';
@@ -79,6 +88,8 @@
   const TRAFFIC_REFRESH_INTERVAL = 5 * 60 * 1000;
   const INCIDENT_REFRESH_INTERVAL = 15 * 60 * 1000;
   const MAX_ROUTE_STOPS = 18;
+
+  if (!Array.isArray(savedPlaces)) savedPlaces = [];
 
   const defaultVehicle = {
     name: 'Voiture actuelle',
@@ -338,6 +349,18 @@
     searchText = label;
     searchResults = [];
     cancelAddressSearch('destination');
+    updateDestinationMarker();
+  }
+
+  function updateDestinationMarker() {
+    if (!destination) {
+      if (destinationMarker) {
+        destinationMarker.remove();
+        destinationMarker = null;
+      }
+      return;
+    }
+    const { longitude, latitude } = destination;
     if (destinationMarker) destinationMarker.setLatLng([latitude, longitude]);
     else destinationMarker = L.circleMarker([latitude, longitude], {
       radius: 9,
@@ -437,6 +460,56 @@
     });
   }
 
+  function searchSavedPlaceAddress() {
+    savedPlaceLocation = null;
+    searchAddresses(savedPlaceAddress, 'saved-place', (results) => {
+      savedPlaceResults = results;
+    });
+  }
+
+  function chooseSavedPlaceAddress(result) {
+    savedPlaceAddress = result.label;
+    savedPlaceLocation = result;
+    savedPlaceResults = [];
+    cancelAddressSearch('saved-place');
+    error = '';
+  }
+
+  function saveSavedPlace() {
+    if (!savedPlaceName.trim() || !savedPlaceLocation) {
+      error = 'Saisissez un nom et choisissez une adresse dans les suggestions.';
+      return;
+    }
+    const savedPlace = {
+      id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${savedPlaces.length}`,
+      name: savedPlaceName.trim(),
+      label: savedPlaceLocation.label,
+      longitude: savedPlaceLocation.longitude,
+      latitude: savedPlaceLocation.latitude,
+      icon: savedPlaceIcon,
+    };
+    savedPlaces = [...savedPlaces, savedPlace];
+    saveJson('ecoroute-saved-places', savedPlaces);
+    showSavedPlaceForm = false;
+    savedPlaceName = '';
+    savedPlaceAddress = '';
+    savedPlaceLocation = null;
+    savedPlaceResults = [];
+    savedPlaceIcon = '🏠';
+    cancelAddressSearch('saved-place');
+    status = 'Destination enregistrée';
+  }
+
+  function removeSavedPlace(placeId) {
+    savedPlaces = savedPlaces.filter((place) => place.id !== placeId);
+    saveJson('ecoroute-saved-places', savedPlaces);
+  }
+
+  function useSavedPlace(place) {
+    setDestination(place.longitude, place.latitude, place.label);
+    activeTab = '';
+  }
+
   function chooseSearchResult(result) {
     setDestination(result.longitude, result.latitude, result.label);
   }
@@ -485,20 +558,117 @@
   function moveStop(stopId, offset) {
     const index = stops.findIndex((stop) => stop.id === stopId);
     const target = index + offset;
-    if (index < 0 || target < 0 || target >= stops.length) return;
+    if (index < 0) return;
+    if (target < 0) {
+      swapWaypointLocations(`stop:${stopId}`, 'origin');
+      return;
+    }
+    if (target >= stops.length) {
+      swapWaypointLocations(`stop:${stopId}`, 'destination');
+      return;
+    }
     reorderStops(stopId, stops[target].id);
   }
 
   function startDraggingStop(event, stopId) {
     draggedStopId = stopId;
-    event.dataTransfer?.setData('text/plain', String(stopId));
+    startDraggingWaypoint(event, `stop:${stopId}`);
+  }
+
+  function startDraggingWaypoint(event, waypointKey) {
+    draggedWaypointKey = waypointKey;
+    event.dataTransfer?.setData('text/plain', waypointKey);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
   }
 
-  function dropStop(event, targetStopId) {
+  function dropWaypoint(event, targetWaypointKey) {
     event.preventDefault();
-    const sourceStopId = Number(event.dataTransfer?.getData('text/plain'));
-    if (Number.isInteger(sourceStopId)) reorderStops(sourceStopId, targetStopId);
+    const sourceWaypointKey = event.dataTransfer?.getData('text/plain');
+    if (!sourceWaypointKey || sourceWaypointKey === targetWaypointKey) return;
+    if (sourceWaypointKey.startsWith('stop:') && targetWaypointKey.startsWith('stop:')) {
+      reorderStops(
+        Number(sourceWaypointKey.slice(5)),
+        Number(targetWaypointKey.slice(5)),
+      );
+      return;
+    }
+    swapWaypointLocations(sourceWaypointKey, targetWaypointKey);
+  }
+
+  function swapWaypointLocations(firstKey, secondKey) {
+    if (firstKey === secondKey) return;
+    const first = getWaypointLocation(firstKey);
+    const second = getWaypointLocation(secondKey);
+    clearCalculatedRoutes();
+    setWaypointLocation(firstKey, second);
+    setWaypointLocation(secondKey, first);
+  }
+
+  function getWaypointLocation(key) {
+    if (key === 'origin') {
+      if (!origin) return null;
+      return {
+        longitude: origin[0],
+        latitude: origin[1],
+        label: originSearchText,
+        currentLocation: originIsCurrentLocation,
+      };
+    }
+    if (key === 'destination') return destination;
+    if (key.startsWith('stop:')) {
+      const stop = stops.find((item) => item.id === Number(key.slice(5)));
+      return stop?.location ?? null;
+    }
+    return null;
+  }
+
+  function setWaypointLocation(key, location) {
+    const point = location ? { ...location } : null;
+    if (key === 'origin') {
+      if (point?.currentLocation) {
+        setOrigin(point.latitude, point.longitude, false, lastHeading);
+        return;
+      }
+      origin = point ? [point.longitude, point.latitude] : null;
+      originSearchText = point?.label ?? '';
+      originIsCurrentLocation = false;
+      originSearchResults = [];
+      cancelAddressSearch('origin');
+      if (locationMarker) {
+        locationMarker.remove();
+        locationMarker = null;
+      }
+      return;
+    }
+    if (key === 'destination') {
+      destination = point
+        ? {
+          longitude: point.longitude,
+          latitude: point.latitude,
+          label: point.label ?? 'Destination',
+          ...(point.currentLocation ? { currentLocation: true } : {}),
+        }
+        : null;
+      searchText = destination?.label ?? '';
+      searchResults = [];
+      cancelAddressSearch('destination');
+      updateDestinationMarker();
+      return;
+    }
+    if (key.startsWith('stop:')) {
+      const stopId = Number(key.slice(5));
+      stops = stops.map((stop) => (
+        stop.id === stopId
+          ? {
+            ...stop,
+            location: point,
+            searchText: point?.label ?? '',
+            searchResults: [],
+          }
+          : stop
+      ));
+      cancelAddressSearch(`stop-${stopId}`);
+    }
   }
 
   function clearCalculatedRoutes() {
@@ -880,6 +1050,8 @@
       return;
     }
     isNavigating = true;
+    showNavigationDetails = false;
+    activeTab = '';
     navStep = selectedRoute.raw.legs[0]?.steps[0] ?? null;
     routeProgressIndex = 0;
     if (origin) {
@@ -922,6 +1094,7 @@
 
   function stopNavigation() {
     isNavigating = false;
+    showNavigationDetails = false;
     navStep = null;
     status = 'Navigation arrêtée';
     headingUp = true;
@@ -973,6 +1146,48 @@
       <span>{headingUp ? 'Nord' : 'Suivre'}</span>
     </button>
   {/if}
+  {#if isNavigating}
+    <div class="navigation-overlay" role="region" aria-label="Informations de navigation">
+      {#if error}<div class="error" role="alert">{error}</div>{/if}
+      <div class="navigation-top">
+        <button
+          type="button"
+          class="navigation-summary"
+          aria-expanded={showNavigationDetails}
+          aria-label={showNavigationDetails ? 'Masquer les détails de navigation' : 'Afficher les détails de navigation'}
+          on:click={() => showNavigationDetails = !showNavigationDetails}
+        >
+          <span class="navigation-distance">{navStep ? formatDistance(navStep.distance) : '…'}</span>
+          <span class="navigation-instruction">
+            <strong>{navStep?.maneuver?.instruction ?? 'Navigation en cours'}</strong>
+            <small>{status}</small>
+          </span>
+          <span class="navigation-expand" aria-hidden="true">{showNavigationDetails ? '−' : '+'}</span>
+        </button>
+        <button
+          type="button"
+          class="navigation-stop"
+          on:click={stopNavigation}
+          aria-label="Arrêter la navigation"
+          title="Arrêter la navigation"
+        >×</button>
+      </div>
+      {#if showNavigationDetails}
+        <div class="navigation-details">
+          {#if navStep}
+            <button type="button" class="navigation-speak" on:click={() => announceStep(navStep)}>
+              🔊 Répéter l’instruction
+            </button>
+          {/if}
+          <div><small>Destination</small><strong>{destination?.label ?? 'Non définie'}</strong></div>
+          {#if selectedRoute}
+            <div><small>Itinéraire</small><strong>{formatDistance(selectedRoute.distance)} · {formatDuration(selectedRoute.duration)}</strong></div>
+          {/if}
+          <button type="button" class="stop" on:click={stopNavigation}>Arrêter la navigation</button>
+        </div>
+      {/if}
+    </div>
+  {:else}
   <section class="panel" aria-label="Recherche et itinéraire">
     <header class="brand">
       <div><strong>EcoRoute</strong><span>{status}</span></div>
@@ -1064,20 +1279,113 @@
         {#if !tomTomApiKey}<span>Trafic en direct non configuré.</span>{/if}
         <small>© TomTom · Données de circulation</small>
       </section>
+
+      <section class="saved-place-settings" aria-label="Destinations enregistrées">
+        <div class="saved-place-heading">
+          <strong>Destinations enregistrées</strong>
+          <button
+            type="button"
+            class="offline-install"
+            on:click={() => showSavedPlaceForm = !showSavedPlaceForm}
+          >{showSavedPlaceForm ? 'Fermer' : 'Ajouter'}</button>
+        </div>
+        {#if showSavedPlaceForm}
+          <div class="saved-place-form">
+            <label for="saved-place-name">Nom</label>
+            <input id="saved-place-name" bind:value={savedPlaceName} placeholder="Maison, travail…" />
+            <label for="saved-place-address">Adresse</label>
+            <div class="search">
+              <input
+                id="saved-place-address"
+                bind:value={savedPlaceAddress}
+                on:input={searchSavedPlaceAddress}
+                placeholder="Rechercher une adresse"
+              />
+              {#if savedPlaceResults.length}
+                <ul>
+                  {#each savedPlaceResults as result}
+                    <li><button type="button" on:click={() => chooseSavedPlaceAddress(result)}>{result.label}</button></li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+            <label for="saved-place-icon">Icône</label>
+            <select id="saved-place-icon" bind:value={savedPlaceIcon}>
+              <option value="🏠">🏠 Maison</option>
+              <option value="💼">💼 Travail</option>
+              <option value="⭐">⭐ Favori</option>
+              <option value="🛒">🛒 Courses</option>
+              <option value="📍">📍 Lieu</option>
+              <option value="🏥">🏥 Santé</option>
+              <option value="⚡">⚡ Recharge</option>
+            </select>
+            <div class="saved-place-form-actions">
+              <button type="button" class="offline-install" on:click={saveSavedPlace}>Enregistrer</button>
+              <button
+                type="button"
+                class="offline-remove"
+                on:click={() => {
+                  showSavedPlaceForm = false;
+                  savedPlaceResults = [];
+                  cancelAddressSearch('saved-place');
+                }}
+              >Annuler</button>
+            </div>
+          </div>
+        {/if}
+        {#if savedPlaces.length}
+          <ul class="saved-place-list">
+            {#each savedPlaces as place (place.id)}
+              <li>
+                <span>{place.icon} <strong>{place.name}</strong><small>{place.label}</small></span>
+                <button
+                  type="button"
+                  class="remove-saved-place"
+                  aria-label={`Supprimer ${place.name}`}
+                  on:click={() => removeSavedPlace(place.id)}
+                >×</button>
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <small class="saved-place-empty">Aucune destination enregistrée.</small>
+        {/if}
+      </section>
     {/if}
 
-    {#if navStep}
-      <div class="instruction" aria-live="polite">
-        <button type="button" on:click={() => announceStep(navStep)}>🔊</button>
-        <div><strong>{navStep.maneuver?.instruction ?? 'Continuez tout droit'}</strong><span>{formatDistance(navStep.distance)}</span></div>
-      </div>
+    {#if savedPlaces.length}
+      <nav class="saved-place-shortcuts" aria-label="Destinations enregistrées">
+        {#each savedPlaces as place (place.id)}
+          <button type="button" on:click={() => useSavedPlace(place)} title={place.label}>
+            <span aria-hidden="true">{place.icon}</span><strong>{place.name}</strong>
+          </button>
+        {/each}
+      </nav>
     {/if}
 
-    {#if !isNavigating}
       <div class="route-planner">
         <div class="place-field">
           <label for="origin-search">Départ</label>
-          <div class="place-input-row">
+          <div
+            class="place-input-row origin-input-row"
+            class:drop-target={draggedWaypointKey && draggedWaypointKey !== 'origin'}
+            role="group"
+            aria-label="Adresse de départ"
+            on:dragover={(event) => event.preventDefault()}
+            on:drop={(event) => dropWaypoint(event, 'origin')}
+          >
+            <button
+              type="button"
+              class="drag-handle endpoint-drag-handle"
+              draggable="true"
+              aria-label="Faire glisser le départ pour échanger son ordre"
+              title="Glisser pour échanger avec un arrêt"
+              on:dragstart={(event) => startDraggingWaypoint(event, 'origin')}
+              on:dragend={() => {
+                draggedStopId = null;
+                draggedWaypointKey = null;
+              }}
+            >⠿</button>
             <div class="search">
               <input
                 id="origin-search"
@@ -1104,10 +1412,11 @@
           <div
             class="stop-item"
             class:dragging={draggedStopId === stop.id}
+            class:drop-target={draggedWaypointKey && draggedWaypointKey !== `stop:${stop.id}`}
             role="group"
             aria-label={`Arrêt ${index + 1}`}
             on:dragover={(event) => event.preventDefault()}
-            on:drop={(event) => dropStop(event, stop.id)}
+            on:drop={(event) => dropWaypoint(event, `stop:${stop.id}`)}
           >
             <button
               type="button"
@@ -1116,7 +1425,10 @@
               aria-label={`Faire glisser l’arrêt ${index + 1}`}
               title="Glisser pour réordonner"
               on:dragstart={(event) => startDraggingStop(event, stop.id)}
-              on:dragend={() => draggedStopId = null}
+              on:dragend={() => {
+                draggedStopId = null;
+                draggedWaypointKey = null;
+              }}
             >⠿</button>
             <div class="place-field">
               <label for={`stop-${stop.id}`}>Arrêt {index + 1}</label>
@@ -1140,16 +1452,16 @@
             <div class="stop-controls">
               <button
                 type="button"
-                disabled={index === 0}
-                aria-label={`Monter l’arrêt ${index + 1}`}
+                title={index === 0 ? 'Échanger avec le départ' : 'Monter cet arrêt'}
+                aria-label={index === 0 ? 'Échanger l’arrêt avec le départ' : `Monter l’arrêt ${index + 1}`}
                 on:click={() => moveStop(stop.id, -1)}
-              >↑</button>
+              >{index === 0 ? '⇄' : '↑'}</button>
               <button
                 type="button"
-                disabled={index === stops.length - 1}
-                aria-label={`Descendre l’arrêt ${index + 1}`}
+                title={index === stops.length - 1 ? 'Échanger avec l’arrivée' : 'Descendre cet arrêt'}
+                aria-label={index === stops.length - 1 ? 'Échanger l’arrêt avec l’arrivée' : `Descendre l’arrêt ${index + 1}`}
                 on:click={() => moveStop(stop.id, 1)}
-              >↓</button>
+              >{index === stops.length - 1 ? '⇄' : '↓'}</button>
               <button
                 type="button"
                 class="remove-stop"
@@ -1171,25 +1483,45 @@
 
         <div class="place-field">
           <label for="destination-search">Arrivée</label>
-          <div class="search">
-            <input
-              id="destination-search"
-              bind:value={searchText}
-              on:input={searchDestination}
-              placeholder="Rechercher une adresse en Belgique"
-              aria-label="Adresse d’arrivée"
-            />
-            {#if searchResults.length}
-              <ul>
-                {#each searchResults as result}
-                  <li><button type="button" on:click={() => chooseSearchResult(result)}>{result.label}</button></li>
-                {/each}
-              </ul>
-            {/if}
+          <div
+            class="destination-input-row"
+            class:drop-target={draggedWaypointKey && draggedWaypointKey !== 'destination'}
+            role="group"
+            aria-label="Adresse d’arrivée"
+            on:dragover={(event) => event.preventDefault()}
+            on:drop={(event) => dropWaypoint(event, 'destination')}
+          >
+            <button
+              type="button"
+              class="drag-handle endpoint-drag-handle"
+              draggable="true"
+              aria-label="Faire glisser l’arrivée pour échanger son ordre"
+              title="Glisser pour échanger avec un arrêt"
+              on:dragstart={(event) => startDraggingWaypoint(event, 'destination')}
+              on:dragend={() => {
+                draggedStopId = null;
+                draggedWaypointKey = null;
+              }}
+            >⠿</button>
+            <div class="search">
+              <input
+                id="destination-search"
+                bind:value={searchText}
+                on:input={searchDestination}
+                placeholder="Rechercher une adresse en Belgique"
+                aria-label="Adresse d’arrivée"
+              />
+              {#if searchResults.length}
+                <ul>
+                  {#each searchResults as result}
+                    <li><button type="button" on:click={() => chooseSearchResult(result)}>{result.label}</button></li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
           </div>
         </div>
       </div>
-    {/if}
 
     {#if !isNavigating && activeTab === 'vehicle'}
       <div class="vehicles">
@@ -1270,4 +1602,5 @@
       {:else}<button type="button" class="stop" on:click={stopNavigation}>Arrêter</button>{/if}
     {/if}
   </section>
+  {/if}
 </main>
