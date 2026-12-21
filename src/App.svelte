@@ -327,11 +327,13 @@
   }
 
   function onMapClick(event) {
+    if (isNavigating) return;
     setDestination(event.latlng.lng, event.latlng.lat);
   }
 
   function setDestination(longitude, latitude, label = 'Destination') {
     clearCalculatedRoutes();
+    error = '';
     destination = { longitude, latitude, label };
     searchText = label;
     searchResults = [];
@@ -394,6 +396,7 @@
 
   function searchOrigin() {
     clearCalculatedRoutes();
+    error = '';
     origin = null;
     originIsCurrentLocation = false;
     if (locationMarker) {
@@ -407,6 +410,7 @@
 
   function searchDestination() {
     clearCalculatedRoutes();
+    error = '';
     destination = null;
     if (destinationMarker) {
       destinationMarker.remove();
@@ -419,6 +423,7 @@
 
   function searchStop(stopId, event) {
     clearCalculatedRoutes();
+    error = '';
     const query = event.currentTarget.value;
     stops = stops.map((stop) => (
       stop.id === stopId
@@ -497,6 +502,7 @@
   }
 
   function clearCalculatedRoutes() {
+    error = '';
     routes = [];
     selectedRoute = null;
     if (map?.routeLayer) {
