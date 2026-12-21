@@ -31,7 +31,8 @@ jobs:
             https://download.geofabrik.de/europe/belgium-latest.osm.pbf \
             --output "$work/BE.osm.pbf"
 
-          docker run --rm -v "$work:/custom_files" --entrypoint valhalla_build_config \
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$work:/custom_files" --entrypoint valhalla_build_config \
             "$VALHALLA_IMAGE" \
             --mjolnir-tile-dir /custom_files/BE_valhalla \
             --mjolnir-tile-extract /custom_files/BE_valhalla/valhalla_tiles.tar \
@@ -44,7 +45,8 @@ jobs:
             | .additional_data.elevation = ""' \
             "$work/BE_valhalla.json" > "$work/BE_valhalla/config.json"
 
-          docker run --rm -v "$work:/custom_files" --entrypoint valhalla_build_tiles \
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$work:/custom_files" --entrypoint valhalla_build_tiles \
             "$VALHALLA_IMAGE" \
             -c /custom_files/BE_valhalla/config.json /custom_files/BE.osm.pbf
           tar -cf "$work/BE_routing.tar" -C "$work/BE_valhalla" .
@@ -113,6 +115,8 @@ jobs:
           cache: npm
 
       - name: Build website with offline data
+        env:
+          VITE_TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
         run: |
           set -euo pipefail
           npm ci

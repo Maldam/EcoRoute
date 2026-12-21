@@ -21,6 +21,16 @@
     loadOfflineBasemap,
     removeOfflinePack,
   } from './lib/offline.js';
+  import {
+    fetchTomTomIncidents,
+    fetchTomTomRoutes,
+    formatTrafficAge,
+    getTomTomApiKey,
+    incidentsNearRoute,
+    readTrafficCache,
+    saveTrafficCache,
+    trafficCategoryLabel,
+  } from './lib/traffic.js';
 
   let mapElement;
   let map;
@@ -52,6 +62,14 @@
   let downloadingOfflinePack = false;
   let downloadProgress = 0;
   let downloadController;
+  let trafficCache = null;
+  let trafficStatus = '';
+  let trafficRefreshTimer;
+  let trafficRefreshInProgress = false;
+  let lastIncidentRefreshAt = 0;
+  let tomTomApiKey = '';
+  const TRAFFIC_REFRESH_INTERVAL = 5 * 60 * 1000;
+  const INCIDENT_REFRESH_INTERVAL = 15 * 60 * 1000;
 
   const defaultVehicle = {
     name: 'Voiture actuelle',
@@ -88,10 +106,34 @@
     );
     onlineBasemapLayer.addTo(map);
     map.on('click', (event) => onMapClick(event));
+    tomTomApiKey = getTomTomApiKey();
+    try {
+      trafficCache = readTrafficCache();
+      if (trafficCache) {
+        lastIncidentRefreshAt = trafficCache.savedAt;
+        trafficStatus = `Données enregistrées ${formatTrafficAge(trafficCache.savedAt)}`;
+      }
+    } catch (cacheError) {
+      error = cacheError.message;
+    }
+    window.addEventListener('online', onNetworkRestored);
+    trafficRefreshTimer = window.setInterval(() => {
+      if (
+        isNavigating &&
+        navigator.onLine &&
+        tomTomApiKey &&
+        !useOfflineRouting &&
+        !trafficRefreshInProgress
+      ) {
+        calculateRoutes({ trafficRefresh: true });
+      }
+    }, TRAFFIC_REFRESH_INTERVAL);
     refreshOfflineStatus();
     window.requestAnimationFrame(() => map.invalidateSize());
     return () => {
       if (watchId) navigator.geolocation.clearWatch(watchId);
+      window.removeEventListener('online', onNetworkRestored);
+      window.clearInterval(trafficRefreshTimer);
       downloadController?.abort();
       map?.remove();
     };
@@ -286,7 +328,98 @@
     setDestination(result.longitude, result.latitude, result.label);
   }
 
-  async function calculateRoutes() {
+  function onNetworkRestored() {
+    if (
+      isNavigating &&
+      origin &&
+      destination &&
+      tomTomApiKey &&
+      !useOfflineRouting &&
+      !trafficRefreshInProgress
+    ) {
+      calculateRoutes({ trafficRefresh: true, refreshIncidents: true });
+    }
+  }
+
+  function clearTrafficIncidentLayer() {
+    if (map?.trafficIncidentLayer) {
+      map.removeLayer(map.trafficIncidentLayer);
+      map.trafficIncidentLayer = null;
+    }
+  }
+
+  function renderTrafficIncidents(features) {
+    clearTrafficIncidentLayer();
+    if (!features.length) return;
+
+    map.trafficIncidentLayer = L.geoJSON(
+      { type: 'FeatureCollection', features },
+      {
+        attribution: '&copy; TomTom',
+        style: { color: '#dc2626', weight: 6, opacity: 0.9 },
+        pointToLayer: (_feature, latlng) => L.circleMarker(latlng, {
+          radius: 7,
+          color: '#ffffff',
+          weight: 2,
+          fillColor: '#dc2626',
+          fillOpacity: 1,
+        }),
+        onEachFeature: (feature, layer) => {
+          const category = trafficCategoryLabel(feature.properties.iconCategory);
+          const details = feature.properties.events
+            ?.map((event) => event.description)
+            .filter(Boolean)
+            .join(' · ');
+          const popup = document.createElement('div');
+          popup.textContent = details ? `${category} — ${details}` : category;
+          layer.bindPopup(popup);
+        },
+      },
+    ).addTo(map);
+  }
+
+  async function applyCachedTrafficToRoute(route) {
+    let cached = trafficCache;
+    if (!cached) {
+      try {
+        cached = readTrafficCache();
+        trafficCache = cached;
+      } catch (cacheError) {
+        error = cacheError.message;
+        return;
+      }
+    }
+    if (!cached) {
+      clearTrafficIncidentLayer();
+      trafficStatus = 'Aucune donnée de circulation enregistrée';
+      return;
+    }
+
+    const age = formatTrafficAge(cached.savedAt);
+    const useSavedData = window.confirm(
+      `Les données de circulation enregistrées datent de ${age}. ` +
+      'Elles peuvent être périmées. Voulez-vous les afficher pour ce trajet ?',
+    );
+    if (!useSavedData) {
+      clearTrafficIncidentLayer();
+      trafficStatus = `Données enregistrées ${age} ignorées`;
+      return;
+    }
+
+    const relevantIncidents = incidentsNearRoute(
+      cached.features,
+      route.raw.geometry,
+    );
+    renderTrafficIncidents(relevantIncidents);
+    const incidentCount = relevantIncidents.length;
+    trafficStatus = `${incidentCount} incident${incidentCount === 1 ? '' : 's'} ` +
+      `enregistré${incidentCount === 1 ? '' : 's'} près du trajet · ${age}`;
+  }
+
+  async function calculateRoutes({
+    trafficRefresh = false,
+    refreshIncidents = false,
+  } = {}) {
     if (!origin) {
       error = 'Détectez votre position avant de calculer un itinéraire.';
       return;
@@ -296,25 +429,80 @@
       return;
     }
     error = '';
-    const offline = useOfflineRouting || !navigator.onLine ||
-      (isNavigating && selectedRoute?.source === 'offline');
+    const offline = useOfflineRouting || !navigator.onLine;
     if (offline) {
       await calculateOfflineRoute();
       return;
     }
+    if (trafficRefreshInProgress) return;
+    trafficRefreshInProgress = true;
     status = 'Calcul des itinéraires…';
     try {
-      const url =
-        'https://router.project-osrm.org/route/v1/driving/' +
-        `${origin[0]},${origin[1]};${destination.longitude},${destination.latitude}` +
-        '?alternatives=true&steps=true&overview=full&geometries=geojson';
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`Calcul impossible (${response.status})`);
-      const data = await response.json();
-      if (data.code !== 'Ok' || !data.routes?.length) throw new Error('Aucun itinéraire trouvé.');
-      routes = enrichRoutes(data.routes);
+      let usedTomTom = false;
+      let trafficWarning = '';
+      if (tomTomApiKey) {
+        try {
+          routes = await fetchTomTomRoutes(origin, destination, { apiKey: tomTomApiKey, mode });
+          usedTomTom = true;
+        } catch (tomTomError) {
+          if (trafficRefresh) {
+            trafficStatus = `Actualisation du trafic impossible : ${tomTomError.message}`;
+            status = 'Trafic non actualisé';
+            return;
+          }
+          trafficWarning = `TomTom indisponible (${tomTomError.message}) ; itinéraire sans trafic.`;
+        }
+      } else {
+        trafficWarning = 'Clé TomTom absente ; itinéraire calculé sans données de circulation.';
+      }
+
+      if (!usedTomTom) {
+        const url =
+          'https://router.project-osrm.org/route/v1/driving/' +
+          `${origin[0]},${origin[1]};${destination.longitude},${destination.latitude}` +
+          '?alternatives=true&steps=true&overview=full&geometries=geojson';
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`Calcul impossible (${response.status})`);
+        const data = await response.json();
+        if (data.code !== 'Ok' || !data.routes?.length) {
+          throw new Error('Aucun itinéraire trouvé.');
+        }
+        routes = enrichRoutes(data.routes);
+      }
       chooseRoute(recommendRoute(routes));
-      status = `${routes.length} itinéraire${routes.length > 1 ? 's' : ''} trouvé${routes.length > 1 ? 's' : ''}`;
+      status = trafficRefresh
+        ? 'Itinéraire réactualisé'
+        : `${routes.length} itinéraire${routes.length > 1 ? 's' : ''} trouvé${routes.length > 1 ? 's' : ''}`;
+      if (isNavigating) navStep = selectedRoute.raw.legs[0]?.steps[0] ?? null;
+
+      if (usedTomTom) {
+        const shouldRefreshIncidents = (
+          !trafficRefresh ||
+          refreshIncidents ||
+          Date.now() - lastIncidentRefreshAt >= INCIDENT_REFRESH_INTERVAL
+        );
+        if (shouldRefreshIncidents) {
+          lastIncidentRefreshAt = Date.now();
+          try {
+            trafficStatus = 'Téléchargement des incidents et travaux…';
+            trafficCache = await fetchTomTomIncidents(selectedRoute, { apiKey: tomTomApiKey });
+            saveTrafficCache(trafficCache);
+            renderTrafficIncidents(trafficCache.features);
+            const incidentCount = trafficCache.features.length;
+            trafficStatus = `Trafic actualisé ${formatTrafficAge(trafficCache.savedAt)} · ` +
+              `${incidentCount} incident${incidentCount === 1 ? '' : 's'}`;
+          } catch (trafficError) {
+            trafficStatus = `Incidents non actualisés : ${trafficError.message}`;
+          }
+        } else {
+          trafficStatus = trafficCache
+            ? `Itinéraire réactualisé avec le trafic · incidents enregistrés ${formatTrafficAge(trafficCache.savedAt)}`
+            : 'Itinéraire réactualisé avec le trafic · incidents indisponibles';
+        }
+      } else {
+        trafficStatus = trafficWarning;
+        if (!trafficRefresh) await applyCachedTrafficToRoute(selectedRoute);
+      }
     } catch (requestError) {
       if (offlineStatus.installed) {
         await calculateOfflineRoute();
@@ -322,6 +510,8 @@
       }
       error = requestError.message;
       status = 'Erreur de calcul';
+    } finally {
+      trafficRefreshInProgress = false;
     }
   }
 
@@ -355,6 +545,7 @@
       routes = [createOfflineRoute(result)];
       chooseRoute(routes[0]);
       status = 'Itinéraire calculé hors ligne';
+      await applyCachedTrafficToRoute(routes[0]);
     } catch (routeError) {
       error = `Calcul hors ligne impossible : ${routeError.message}`;
       status = 'Erreur de calcul hors ligne';
@@ -377,6 +568,7 @@
     selectedRoute = route;
     routeProgressIndex = 0;
     if (map.routeLayer) map.removeLayer(map.routeLayer);
+    if (map.trafficRouteLayer) map.removeLayer(map.trafficRouteLayer);
     map.routeLayer = L.geoJSON(route.raw.geometry, {
       style: {
         color: '#16a34a',
@@ -386,6 +578,7 @@
         lineJoin: 'round',
       },
     }).addTo(map);
+    drawTrafficRoute(route);
     if (isNavigating && origin) {
       updateRemainingRoute(origin);
       map.setView([origin[1], origin[0]], 17);
@@ -397,6 +590,44 @@
     }
   }
 
+  function drawTrafficRoute(route, remaining = null) {
+    if (map.trafficRouteLayer) map.removeLayer(map.trafficRouteLayer);
+    const coordinates = route.raw.geometry.coordinates;
+    const features = (route.trafficSections ?? []).flatMap((section) => {
+      const start = Math.max(section.startIndex, remaining?.index ?? 0);
+      if (section.endIndex <= start) return [];
+      const segment = coordinates.slice(start, section.endIndex + 1);
+      if (
+        remaining &&
+        section.startIndex <= remaining.index &&
+        section.endIndex > remaining.index &&
+        segment.length
+      ) {
+        segment[0] = remaining.coordinates[0];
+      }
+      if (segment.length < 2) return [];
+      return [{
+        type: 'Feature',
+        properties: {},
+        geometry: { type: 'LineString', coordinates: segment },
+      }];
+    });
+    if (!features.length) return;
+    map.trafficRouteLayer = L.geoJSON(
+      { type: 'FeatureCollection', features },
+      {
+        attribution: '&copy; TomTom',
+        style: {
+          color: '#dc2626',
+          weight: 8,
+          opacity: 0.95,
+          lineCap: 'round',
+          lineJoin: 'round',
+        },
+      },
+    ).addTo(map);
+  }
+
   function updateRemainingRoute(position) {
     const remaining = remainingRouteCoordinates(
       selectedRoute.raw,
@@ -404,6 +635,7 @@
       routeProgressIndex,
     );
     routeProgressIndex = Math.max(routeProgressIndex, remaining.index);
+    drawTrafficRoute(selectedRoute, remaining);
     if (remaining.coordinates.length < 2) return;
     map.routeLayer.clearLayers();
     map.routeLayer.addData({
@@ -544,6 +776,19 @@
       <small>© OpenStreetMap contributors · ODbL · © OpenMapTiles</small>
     </section>
 
+    <section class="offline-card traffic-card" aria-label="Informations de circulation">
+      <strong>Circulation en temps réel</strong>
+      {#if trafficStatus}<span>{trafficStatus}</span>{/if}
+      {#if tomTomApiKey}
+        <small>TomTom tient compte du trafic pour calculer l’itinéraire. En navigation, l’itinéraire est actualisé toutes les 5 minutes quand Internet est disponible.</small>
+      {:else}
+        <span>Clé TomTom non configurée : les itinéraires ne tiennent pas compte du trafic en direct.</span>
+      {/if}
+      <small class="traffic-legend"><span></span> Rouge : ralentissement ou incident signalé</small>
+      <small>Les incidents enregistrés peuvent être proposés hors ligne avec leur ancienneté.</small>
+      <small>© TomTom · Données de circulation</small>
+    </section>
+
     {#if navStep}
       <div class="instruction" aria-live="polite">
         <button type="button" on:click={() => announceStep(navStep)}>🔊</button>
@@ -622,6 +867,7 @@
           <button type="button" class:selected={selectedRoute?.id === route.id} on:click={() => chooseRoute(route)}>
             <strong>{formatDuration(route.duration)} · {formatDistance(route.distance)}</strong>
             <span>{route.complexTurns} virage{route.complexTurns > 1 ? 's' : ''} à gauche complexe estimé{route.complexTurns > 1 ? 's' : ''}</span>
+            {#if route.trafficDelaySeconds > 0}<span>Retard trafic estimé : {formatDuration(route.trafficDelaySeconds)}</span>{/if}
             {#if selectedRoute?.id === route.id}<span>{calculateTripCosts(route.distance, vehicle).total.toFixed(2)} € · {estimateCo2(route.distance, vehicle).toFixed(1)} kg CO₂</span>{/if}
           </button>
         {/each}

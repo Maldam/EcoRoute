@@ -95,6 +95,8 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
 .offline-card { display: grid; gap: 6px; margin: 8px 0; border: 1px solid #dbe3ec; border-radius: 12px; background: #f8fafc; padding: 10px; font-size: 13px; }
 .offline-card > span, .offline-card small { color: #64748b; }
 .offline-card small { line-height: 1.35; }
+.traffic-legend { display: flex; align-items: center; gap: 6px; }
+.traffic-legend span { display: inline-block; width: 22px; border-top: 4px solid #dc2626; }
 .offline-card progress { width: 100%; height: 8px; accent-color: #16a34a; }
 .offline-toggle { display: flex; align-items: center; gap: 8px; }
 .offline-install, .offline-remove { justify-self: start; min-height: 36px; border: 1px solid #dbe3ec; border-radius: 9px; background: #fff; padding: 7px 10px; }
