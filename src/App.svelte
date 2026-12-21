@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
-  import * as maplibregl from 'maplibre-gl';
-  import 'maplibre-gl/dist/maplibre-gl.css';
+  import L from 'leaflet';
+  import 'leaflet/dist/leaflet.css';
   import { distanceFromRouteMeters, enrichRoutes, formatDistance, formatDuration } from './lib/route.js';
   import { calculateTripCosts, estimateCo2 } from './lib/costs.js';
   import { loadJson, saveJson } from './lib/storage.js';
@@ -43,25 +43,16 @@
   $: co2 = selectedRoute ? estimateCo2(selectedRoute.distance, vehicle) : 0;
 
   onMount(() => {
-    map = new maplibregl.Map({
-      container: mapElement,
-      style: {
-        version: 8,
-        sources: {
-          osm: {
-            type: 'raster',
-            tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-            tileSize: 256,
-            attribution: '© OpenStreetMap contributors',
-          },
-        },
-        layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
+    map = L.map(mapElement, { zoomControl: true }).setView([50.8467, 4.3528], 7);
+    L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      {
+        maxZoom: 19,
+        attribution: '&copy; Esri &copy; OpenStreetMap contributors',
       },
-      center: [4.3528, 50.8467],
-      zoom: 7,
-    });
-    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
-    map.on('click', onMapClick);
+    ).addTo(map);
+    map.on('click', (event) => onMapClick(event));
+    window.requestAnimationFrame(() => map.invalidateSize());
     return () => {
       if (watchId) navigator.geolocation.clearWatch(watchId);
       map?.remove();
@@ -88,19 +79,31 @@
     origin = [longitude, latitude];
     error = '';
     status = 'Position détectée';
-    if (locationMarker) locationMarker.setLngLat(origin);
-    else locationMarker = new maplibregl.Marker({ color: '#2563eb' }).setLngLat(origin).addTo(map);
-    if (recenter) map.flyTo({ center: origin, zoom: 15 });
+    if (locationMarker) locationMarker.setLatLng([latitude, longitude]);
+    else locationMarker = L.circleMarker([latitude, longitude], {
+      radius: 8,
+      color: '#ffffff',
+      weight: 2,
+      fillColor: '#2563eb',
+      fillOpacity: 1,
+    }).addTo(map);
+    if (recenter) map.flyTo([latitude, longitude], 15);
   }
 
   function onMapClick(event) {
-    setDestination(event.lngLat.lng, event.lngLat.lat);
+    setDestination(event.latlng.lng, event.latlng.lat);
   }
 
   function setDestination(longitude, latitude, label = 'Destination') {
     destination = { longitude, latitude, label };
-    if (destinationMarker) destinationMarker.setLngLat([longitude, latitude]);
-    else destinationMarker = new maplibregl.Marker({ color: '#16a34a' }).setLngLat([longitude, latitude]).addTo(map);
+    if (destinationMarker) destinationMarker.setLatLng([latitude, longitude]);
+    else destinationMarker = L.circleMarker([latitude, longitude], {
+      radius: 9,
+      color: '#ffffff',
+      weight: 2,
+      fillColor: '#16a34a',
+      fillOpacity: 1,
+    }).addTo(map);
   }
 
   function searchDestination() {
@@ -181,24 +184,20 @@
 
   function chooseRoute(route) {
     selectedRoute = route;
-    const geoJson = { type: 'Feature', properties: {}, geometry: route.raw.geometry };
-    if (map.getSource('route')) map.getSource('route').setData(geoJson);
-    else {
-      map.addSource('route', { type: 'geojson', data: geoJson });
-      map.addLayer({
-        id: 'route',
-        type: 'line',
-        source: 'route',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#16a34a', 'line-width': 7, 'line-opacity': 0.9 },
-      });
-    }
-    const first = route.raw.geometry.coordinates[0];
-    const bounds = route.raw.geometry.coordinates.reduce(
-      (result, coordinate) => result.extend(coordinate),
-      new maplibregl.LngLatBounds(first, first),
+    if (map.routeLayer) map.removeLayer(map.routeLayer);
+    map.routeLayer = L.geoJSON(route.raw.geometry, {
+      style: {
+        color: '#16a34a',
+        weight: 7,
+        opacity: 0.9,
+        lineCap: 'round',
+        lineJoin: 'round',
+      },
+    }).addTo(map);
+    const bounds = L.latLngBounds(
+      route.raw.geometry.coordinates.map((coordinate) => [coordinate[1], coordinate[0]]),
     );
-    map.fitBounds(bounds, { padding: 70, maxZoom: 15 });
+    map.fitBounds(bounds, { padding: [70, 70], maxZoom: 15 });
   }
 
   function startNavigation() {

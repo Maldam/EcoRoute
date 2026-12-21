@@ -20,7 +20,7 @@ Prototype fonctionnel d’un GPS écologique et économique pour navigateur.
 ## Technologies
 
 - Svelte 5 et Vite : bundle léger et maintenance simple.
-- MapLibre GL JS : cartographie open source.
+- Leaflet : cartographie raster légère, compatible avec les PWA et GitHub Pages.
 - OpenStreetMap : fond de carte libre.
 - Photon : recherche d’adresses, limité aux données Belgique dans l’interface.
 - OSRM public : routage automobile réel pour le prototype.
