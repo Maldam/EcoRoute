@@ -1,0 +1,50 @@
+:host { --blue: #2563eb; --orange: #ea580c; --green: #16883b; --ink: #172033; }
+* { box-sizing: border-box; }
+.app-shell { height: 100dvh; overflow: hidden; color: var(--ink); }
+.topbar { height: 64px; display: flex; align-items: center; justify-content: space-between; padding: 0 20px; background: #fff; border-bottom: 1px solid #dfe5ef; position: relative; z-index: 20; }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 20px; }
+.leaf { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50% 50% 50% 8px; background: #16883b; color: white; font-weight: 800; }
+.icon-button { border: 1px solid #ccd5e3; background: #fff; color: var(--ink); border-radius: 10px; min-height: 42px; padding: 0 14px; font-weight: 700; }
+main { height: calc(100dvh - 64px); position: relative; }
+.map { width: 100%; height: 100%; }
+.search-panel { position: absolute; z-index: 10; left: 20px; top: 20px; width: min(520px, calc(100% - 40px)); background: #fff; border-radius: 14px; box-shadow: 0 10px 30px rgba(21, 34, 54, .18); padding: 10px; }
+.search-row { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; }
+.locate { width: 44px; height: 44px; border-radius: 50%; border: 0; background: #eff4ff; color: var(--blue); font-size: 18px; }
+.search-field { position: relative; }
+.search-field label { position: absolute; top: 5px; left: 10px; font-size: 10px; color: #64748b; }
+.search-field input { width: 100%; height: 52px; border: 1px solid #ccd5e3; border-radius: 9px; padding: 19px 10px 4px; font-size: 15px; }
+.route-button, .save-button { min-height: 52px; border: 0; border-radius: 9px; background: var(--blue); color: #fff; padding: 0 16px; font-weight: 800; }
+.results { max-height: 220px; overflow: auto; margin: 8px 52px 0; border: 1px solid #e3e8f0; border-radius: 8px; }
+.results button { display: block; width: 100%; border: 0; border-bottom: 1px solid #edf1f6; background: #fff; text-align: left; padding: 10px; }
+.mode-row { display: flex; gap: 8px; margin-top: 8px; }
+.mode-row button, .mode-row select { min-height: 38px; border: 1px solid #ccd5e3; background: #fff; border-radius: 8px; padding: 0 10px; }
+.mode-row button.active { background: #eaf7ef; border-color: #16883b; color: #12682f; font-weight: 800; }
+.notice { position: absolute; z-index: 12; left: 50%; top: 105px; transform: translateX(-50%); background: #fff; border-radius: 8px; padding: 10px 14px; box-shadow: 0 4px 16px rgba(0,0,0,.12); }
+.notice.error { color: #a32020; border: 1px solid #efb0b0; }
+.route-cards { position: absolute; z-index: 11; left: 20px; bottom: 20px; display: flex; gap: 10px; max-width: calc(100% - 40px); }
+.route-card { width: 230px; min-height: 150px; display: flex; flex-direction: column; gap: 5px; align-items: flex-start; border: 2px solid #fff; border-radius: 12px; background: #fff; box-shadow: 0 8px 24px rgba(21,34,54,.16); padding: 14px; text-align: left; }
+.route-card.selected { border-color: var(--blue); }
+.route-title { color: var(--blue); font-size: 11px; font-weight: 900; }
+.route-card strong { font-size: 17px; }
+.note { width: 230px; background: #fff7ed; border-left: 4px solid var(--orange); border-radius: 8px; padding: 10px; font-size: 12px; }
+.dialog-backdrop { position: fixed; z-index: 50; inset: 0; background: rgba(15,23,42,.45); display: grid; place-items: center; padding: 20px; }
+.vehicle-dialog { width: min(620px, 100%); max-height: calc(100dvh - 40px); overflow: auto; background: #fff; border-radius: 16px; padding: 20px; }
+.dialog-head { display: flex; justify-content: space-between; align-items: center; }
+.dialog-head h2 { margin: 0; }
+.dialog-head button { width: 40px; height: 40px; border: 0; background: #eef2f7; border-radius: 50%; font-size: 24px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
+.form-grid label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 700; }
+.form-grid input, .form-grid select { height: 42px; border: 1px solid #ccd5e3; border-radius: 8px; padding: 0 10px; }
+.toggle { display: block; margin: 8px 0 12px; }
+.save-button { width: 100%; margin-top: 16px; }
+@media (max-width: 700px) {
+  .topbar { height: 56px; padding: 0 12px; }
+  main { height: calc(100dvh - 56px); }
+  .search-panel { left: 8px; top: 8px; width: calc(100% - 16px); }
+  .search-row { grid-template-columns: 42px 1fr 42px; }
+  .route-button { width: 42px; padding: 0; overflow: hidden; color: transparent; position: relative; }
+  .route-button::after { content: '→'; color: #fff; position: absolute; inset: 0; display: grid; place-items: center; }
+  .route-cards { left: 8px; right: 8px; bottom: 8px; max-width: none; overflow-x: auto; }
+  .route-card { min-width: 210px; }
+  .form-grid { grid-template-columns: 1fr; }
+}
