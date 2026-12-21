@@ -71,6 +71,9 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
 .brand div { display: flex; flex-direction: column; }
 .brand strong { font-size: 20px; }
 .brand span { color: #64748b; font-size: 12px; }
+.panel-tabs { display: flex; gap: 4px; border: 1px solid #dbe3ec; border-radius: 11px; background: #f8fafc; padding: 3px; }
+.panel-tabs button { min-height: 34px; border: 0; border-radius: 8px; background: transparent; padding: 6px 9px; color: #475569; font-size: 12px; }
+.panel-tabs button.active { background: #16a34a; color: #fff; font-weight: 700; }
 .icon-button, .vehicle-row button, .actions button, .modes button {
   border: 1px solid #dbe3ec;
   background: #fff;

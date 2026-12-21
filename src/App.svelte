@@ -57,7 +57,7 @@
   let navStep = null;
   let mode = 'fast';
   let sensitivity = 'intermediate';
-  let showVehicles = false;
+  let activeTab = 'settings';
   let offlineStatus = { supported: false, installed: false };
   let useOfflineRouting = false;
   let downloadingOfflinePack = false;
@@ -82,7 +82,12 @@
     wearPerKm: 0.08,
   };
   let vehicles = loadJson('ecoroute-vehicles', [defaultVehicle]);
-  let vehicleIndex = 0;
+  const savedVehicleIndex = loadJson('ecoroute-vehicle-index', 0);
+  let vehicleIndex = Number.isInteger(savedVehicleIndex) &&
+    savedVehicleIndex >= 0 &&
+    savedVehicleIndex < vehicles.length
+    ? savedVehicleIndex
+    : 0;
 
   $: vehicle = vehicles[vehicleIndex] ?? defaultVehicle;
   $: vehicleCosts = selectedRoute ? calculateTripCosts(selectedRoute.distance, vehicle) : null;
@@ -753,6 +758,7 @@
 
   function saveVehicles() {
     saveJson('ecoroute-vehicles', vehicles);
+    saveJson('ecoroute-vehicle-index', vehicleIndex);
   }
 
   function addVehicle() {
@@ -766,6 +772,7 @@
       wearPerKm: 0.08,
     }];
     vehicleIndex = vehicles.length - 1;
+    saveVehicles();
   }
 </script>
 
@@ -786,12 +793,27 @@
   <section class="panel" aria-label="Recherche et itinéraire">
     <header class="brand">
       <div><strong>EcoRoute</strong><span>{status}</span></div>
-      <button type="button" class="icon-button" on:click={() => showVehicles = !showVehicles} aria-label="Véhicules">Véhicule</button>
+      {#if !isNavigating}
+        <nav class="panel-tabs" aria-label="Panneaux de l’application">
+          <button
+            type="button"
+            class:active={activeTab === 'settings'}
+            aria-pressed={activeTab === 'settings'}
+            on:click={() => activeTab = 'settings'}
+          >Paramètres</button>
+          <button
+            type="button"
+            class:active={activeTab === 'vehicle'}
+            aria-pressed={activeTab === 'vehicle'}
+            on:click={() => activeTab = 'vehicle'}
+          >Véhicule</button>
+        </nav>
+      {/if}
     </header>
 
     {#if error}<div class="error" role="alert">{error}</div>{/if}
 
-    {#if !isNavigating}
+    {#if !isNavigating && activeTab === 'settings'}
       <section class="offline-card" aria-label="Navigation hors ligne">
         <div class="info-heading">
           <strong>Navigation hors ligne</strong>
@@ -879,7 +901,7 @@
       </div>
     {/if}
 
-    {#if showVehicles}
+    {#if !isNavigating && activeTab === 'vehicle'}
       <div class="vehicles">
         <div class="vehicle-row">
           <select bind:value={vehicleIndex} on:change={saveVehicles}>
