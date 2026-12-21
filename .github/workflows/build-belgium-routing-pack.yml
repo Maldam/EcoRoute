@@ -69,6 +69,7 @@ jobs:
             --area=belgium \
             --osm-path=data/BE.osm.pbf \
             --output=data/BE.pmtiles \
+            --download \
             --force
 
       - name: Publish versioned release assets
