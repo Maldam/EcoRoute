@@ -1,0 +1,368 @@
+<script>
+  import { onMount } from 'svelte';
+  import * as maplibregl from 'maplibre-gl';
+  import 'maplibre-gl/dist/maplibre-gl.css';
+  import { distanceFromRouteMeters, enrichRoutes, formatDistance, formatDuration } from './lib/route.js';
+  import { calculateTripCosts, estimateCo2 } from './lib/costs.js';
+  import { loadJson, saveJson } from './lib/storage.js';
+
+  let mapElement;
+  let map;
+  let locationMarker;
+  let destinationMarker;
+  let watchId;
+  let searchTimer;
+  let searchResults = [];
+  let destination = null;
+  let origin = null;
+  let routes = [];
+  let selectedRoute = null;
+  let status = 'Prêt';
+  let error = '';
+  let isNavigating = false;
+  let searchText = '';
+  let navStep = null;
+  let mode = 'fast';
+  let sensitivity = 'intermediate';
+  let showVehicles = false;
+
+  const defaultVehicle = {
+    name: 'Voiture actuelle',
+    motorization: 'combustion',
+    fuelType: 'gasoline',
+    consumption: 6,
+    fuelPrice: 1.7,
+    energyPrice: 0.25,
+    wearPerKm: 0.08,
+  };
+  let vehicles = loadJson('ecoroute-vehicles', [defaultVehicle]);
+  let vehicleIndex = 0;
+
+  $: vehicle = vehicles[vehicleIndex] ?? defaultVehicle;
+  $: vehicleCosts = selectedRoute ? calculateTripCosts(selectedRoute.distance, vehicle) : null;
+  $: co2 = selectedRoute ? estimateCo2(selectedRoute.distance, vehicle) : 0;
+
+  onMount(() => {
+    map = new maplibregl.Map({
+      container: mapElement,
+      style: {
+        version: 8,
+        sources: {
+          osm: {
+            type: 'raster',
+            tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+            tileSize: 256,
+            attribution: '© OpenStreetMap contributors',
+          },
+        },
+        layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
+      },
+      center: [4.3528, 50.8467],
+      zoom: 7,
+    });
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
+    map.on('click', onMapClick);
+    return () => {
+      if (watchId) navigator.geolocation.clearWatch(watchId);
+      map?.remove();
+    };
+  });
+
+  function locate() {
+    if (!navigator.geolocation) {
+      error = 'La géolocalisation n’est pas disponible dans ce navigateur.';
+      return;
+    }
+    status = 'Recherche de la position…';
+    navigator.geolocation.getCurrentPosition(
+      (position) => setOrigin(position.coords.latitude, position.coords.longitude, true),
+      () => {
+        error = 'Impossible d’obtenir votre position. Vérifiez les autorisations.';
+        status = 'Position indisponible';
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
+    );
+  }
+
+  function setOrigin(latitude, longitude, recenter) {
+    origin = [longitude, latitude];
+    error = '';
+    status = 'Position détectée';
+    if (locationMarker) locationMarker.setLngLat(origin);
+    else locationMarker = new maplibregl.Marker({ color: '#2563eb' }).setLngLat(origin).addTo(map);
+    if (recenter) map.flyTo({ center: origin, zoom: 15 });
+  }
+
+  function onMapClick(event) {
+    setDestination(event.lngLat.lng, event.lngLat.lat);
+  }
+
+  function setDestination(longitude, latitude, label = 'Destination') {
+    destination = { longitude, latitude, label };
+    if (destinationMarker) destinationMarker.setLngLat([longitude, latitude]);
+    else destinationMarker = new maplibregl.Marker({ color: '#16a34a' }).setLngLat([longitude, latitude]).addTo(map);
+  }
+
+  function searchDestination() {
+    window.clearTimeout(searchTimer);
+    if (searchText.trim().length < 3) {
+      searchResults = [];
+      return;
+    }
+    searchTimer = window.setTimeout(async () => {
+      try {
+        const endpoint =
+          'https://photon.komoot.io/api/?limit=6&lang=fr&bbox=2.54,49.48,6.40,51.51&q=' +
+          encodeURIComponent(searchText.trim());
+        const response = await fetch(endpoint);
+        if (!response.ok) throw new Error(`Recherche indisponible (${response.status})`);
+        const data = await response.json();
+        searchResults = data.features.map((feature) => ({
+          label: [
+            feature.properties.name,
+            feature.properties.housenumber,
+            feature.properties.street,
+            feature.properties.postcode,
+            feature.properties.city,
+          ].filter(Boolean).join(', '),
+          longitude: feature.geometry.coordinates[0],
+          latitude: feature.geometry.coordinates[1],
+        }));
+      } catch (requestError) {
+        error = requestError.message;
+      }
+    }, 350);
+  }
+
+  function chooseSearchResult(result) {
+    searchText = result.label;
+    searchResults = [];
+    setDestination(result.longitude, result.latitude, result.label);
+  }
+
+  async function calculateRoutes() {
+    if (!origin) {
+      error = 'Détectez votre position avant de calculer un itinéraire.';
+      return;
+    }
+    if (!destination) {
+      error = 'Choisissez une destination.';
+      return;
+    }
+    error = '';
+    status = 'Calcul des itinéraires…';
+    try {
+      const url =
+        'https://router.project-osrm.org/route/v1/driving/' +
+        `${origin[0]},${origin[1]};${destination.longitude},${destination.latitude}` +
+        '?alternatives=true&steps=true&overview=full&geometries=geojson';
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Calcul impossible (${response.status})`);
+      const data = await response.json();
+      if (data.code !== 'Ok' || !data.routes?.length) throw new Error('Aucun itinéraire trouvé.');
+      routes = enrichRoutes(data.routes);
+      chooseRoute(recommendRoute(routes));
+      status = `${routes.length} itinéraire${routes.length > 1 ? 's' : ''} trouvé${routes.length > 1 ? 's' : ''}`;
+    } catch (requestError) {
+      error = requestError.message;
+      status = 'Erreur de calcul';
+    }
+  }
+
+  function recommendRoute(items) {
+    if (mode === 'fast') return [...items].sort((a, b) => a.duration - b.duration)[0];
+    if (mode === 'economical') return [...items].sort((a, b) => a.distance - b.distance)[0];
+    const penalty = sensitivity === 'light' ? 1 : sensitivity === 'strong' ? 4 : 2;
+    return [...items].sort((a, b) =>
+      (a.complexTurns * penalty + a.distance / 1000) -
+      (b.complexTurns * penalty + b.distance / 1000),
+    )[0];
+  }
+
+  function chooseRoute(route) {
+    selectedRoute = route;
+    const geoJson = { type: 'Feature', properties: {}, geometry: route.raw.geometry };
+    if (map.getSource('route')) map.getSource('route').setData(geoJson);
+    else {
+      map.addSource('route', { type: 'geojson', data: geoJson });
+      map.addLayer({
+        id: 'route',
+        type: 'line',
+        source: 'route',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#16a34a', 'line-width': 7, 'line-opacity': 0.9 },
+      });
+    }
+    const first = route.raw.geometry.coordinates[0];
+    const bounds = route.raw.geometry.coordinates.reduce(
+      (result, coordinate) => result.extend(coordinate),
+      new maplibregl.LngLatBounds(first, first),
+    );
+    map.fitBounds(bounds, { padding: 70, maxZoom: 15 });
+  }
+
+  function startNavigation() {
+    if (!selectedRoute) {
+      error = 'Calculez d’abord un itinéraire.';
+      return;
+    }
+    isNavigating = true;
+    navStep = selectedRoute.raw.legs[0]?.steps[0] ?? null;
+    announceStep(navStep);
+    status = 'Navigation active';
+    watchId = navigator.geolocation?.watchPosition(
+      (position) => {
+        setOrigin(position.coords.latitude, position.coords.longitude, false);
+        const deviation = distanceFromRouteMeters(
+          [position.coords.longitude, position.coords.latitude],
+          selectedRoute.raw,
+        );
+        if (deviation > 80) {
+          status = 'Vous êtes hors du trajet';
+          calculateRoutes();
+        }
+      },
+      () => { error = 'Le suivi GPS a été interrompu.'; },
+      { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 },
+    );
+  }
+
+  function stopNavigation() {
+    isNavigating = false;
+    navStep = null;
+    status = 'Navigation arrêtée';
+    if (watchId) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+  }
+
+  function announceStep(step) {
+    if (!step || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(
+      `${step.maneuver?.instruction ?? 'Continuez'}, ${formatDistance(step.distance)}.`,
+    ));
+  }
+
+  function saveVehicles() {
+    saveJson('ecoroute-vehicles', vehicles);
+  }
+
+  function addVehicle() {
+    vehicles = [...vehicles, {
+      name: `Véhicule ${vehicles.length + 1}`,
+      motorization: 'combustion',
+      fuelType: 'gasoline',
+      consumption: 6,
+      fuelPrice: 1.7,
+      energyPrice: 0.25,
+      wearPerKm: 0.08,
+    }];
+    vehicleIndex = vehicles.length - 1;
+  }
+</script>
+
+<main class:driving={isNavigating}>
+  <div bind:this={mapElement} class="map" aria-label="Carte interactive"></div>
+  <section class="panel" aria-label="Recherche et itinéraire">
+    <header class="brand">
+      <div><strong>EcoRoute</strong><span>{status}</span></div>
+      <button type="button" class="icon-button" on:click={() => showVehicles = !showVehicles} aria-label="Véhicules">Véhicule</button>
+    </header>
+
+    {#if error}<div class="error" role="alert">{error}</div>{/if}
+
+    {#if navStep}
+      <div class="instruction" aria-live="polite">
+        <button type="button" on:click={() => announceStep(navStep)}>🔊</button>
+        <div><strong>{navStep.maneuver?.instruction ?? 'Continuez tout droit'}</strong><span>{formatDistance(navStep.distance)}</span></div>
+      </div>
+    {:else}
+      <div class="search">
+        <input bind:value={searchText} on:input={searchDestination} placeholder="Rechercher une adresse en Belgique" aria-label="Adresse de destination" />
+        {#if searchResults.length}
+          <ul>
+            {#each searchResults as result}
+              <li><button type="button" on:click={() => chooseSearchResult(result)}>{result.label}</button></li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    {/if}
+
+    {#if showVehicles}
+      <div class="vehicles">
+        <div class="vehicle-row">
+          <select bind:value={vehicleIndex} on:change={saveVehicles}>
+            {#each vehicles as item, index}<option value={index}>{item.name}</option>{/each}
+          </select>
+          <button type="button" on:click={addVehicle}>Ajouter</button>
+        </div>
+        <label>Nom <input bind:value={vehicle.name} on:input={saveVehicles} /></label>
+        <label>Motorisation
+          <select bind:value={vehicle.motorization} on:change={saveVehicles}>
+            <option value="combustion">Thermique</option><option value="electric">Électrique</option>
+          </select>
+        </label>
+        {#if vehicle.motorization === 'electric'}
+          <label>Consommation kWh/100 km <input type="number" min="0" step="0.1" bind:value={vehicle.consumption} on:input={saveVehicles} /></label>
+          <label>Prix €/kWh <input type="number" min="0" step="0.01" bind:value={vehicle.energyPrice} on:input={saveVehicles} /></label>
+        {:else}
+          <label>Carburant
+            <select bind:value={vehicle.fuelType} on:change={saveVehicles}>
+              <option value="gasoline">Essence</option><option value="diesel">Diesel</option><option value="lpg">GPL</option>
+            </select>
+          </label>
+          <label>Consommation L/100 km <input type="number" min="0" step="0.1" bind:value={vehicle.consumption} on:input={saveVehicles} /></label>
+          <label>Prix €/L <input type="number" min="0" step="0.01" bind:value={vehicle.fuelPrice} on:input={saveVehicles} /></label>
+        {/if}
+        <label>Usure indicative €/km <input type="number" min="0" step="0.01" bind:value={vehicle.wearPerKm} on:input={saveVehicles} /></label>
+      </div>
+    {/if}
+
+    {#if !isNavigating}
+      <div class="modes">
+        <button type="button" class:active={mode === 'fast'} on:click={() => mode = 'fast'}>Rapide</button>
+        <button type="button" class:active={mode === 'economical'} on:click={() => mode = 'economical'}>Économique</button>
+        <button type="button" class:active={mode === 'beginner'} on:click={() => mode = 'beginner'}>Débutant</button>
+      </div>
+      {#if mode === 'beginner'}
+        <label class="sensitivity">Sensibilité
+          <select bind:value={sensitivity}><option value="light">Légère</option><option value="intermediate">Intermédiaire</option><option value="strong">Renforcée</option></select>
+        </label>
+      {/if}
+      <div class="actions">
+        <button type="button" class="location-button" on:click={locate} aria-label="Détecter ma position" title="Détecter ma position">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <circle cx="12" cy="12" r="7"></circle>
+            <path d="M12 2v3M22 12h-3M12 22v-3M2 12h3"></path>
+          </svg>
+          <span>Ma position</span>
+        </button>
+        <button type="button" class="primary" on:click={calculateRoutes}>Calculer</button>
+      </div>
+    {/if}
+
+    {#if routes.length}
+      <div class="routes">
+        {#each routes as route}
+          <button type="button" class:selected={selectedRoute?.id === route.id} on:click={() => chooseRoute(route)}>
+            <strong>{formatDuration(route.duration)} · {formatDistance(route.distance)}</strong>
+            <span>{route.complexTurns} virage{route.complexTurns > 1 ? 's' : ''} à gauche complexe estimé{route.complexTurns > 1 ? 's' : ''}</span>
+            {#if selectedRoute?.id === route.id}<span>{calculateTripCosts(route.distance, vehicle).total.toFixed(2)} € · {estimateCo2(route.distance, vehicle).toFixed(1)} kg CO₂</span>{/if}
+          </button>
+        {/each}
+      </div>
+      {#if vehicleCosts}
+        <div class="cost">
+          <span>Carburant/énergie <strong>{vehicleCosts.energyCost.toFixed(2)} €</strong></span>
+          <span>Usure estimée <strong>{vehicleCosts.wearCost.toFixed(2)} €</strong></span>
+          <span>Total <strong>{vehicleCosts.total.toFixed(2)} €</strong></span>
+          <small>Estimations indicatives. Les émissions électriques varient selon le mix énergétique.</small>
+        </div>
+      {/if}
+      {#if !isNavigating}<button type="button" class="start" on:click={startNavigation}>Démarrer la navigation</button>
+      {:else}<button type="button" class="stop" on:click={stopNavigation}>Arrêter</button>{/if}
+    {/if}
+  </section>
+</main>
