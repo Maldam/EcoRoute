@@ -2,7 +2,13 @@
   import { onMount } from 'svelte';
   import L from 'leaflet';
   import 'leaflet/dist/leaflet.css';
-  import { distanceFromRouteMeters, enrichRoutes, formatDistance, formatDuration } from './lib/route.js';
+  import {
+    distanceFromRouteMeters,
+    enrichRoutes,
+    formatDistance,
+    formatDuration,
+    remainingRouteCoordinates,
+  } from './lib/route.js';
   import { calculateTripCosts, estimateCo2 } from './lib/costs.js';
   import { loadJson, saveJson } from './lib/storage.js';
 
@@ -11,6 +17,8 @@
   let locationMarker;
   let destinationMarker;
   let watchId;
+  let routeProgressIndex = 0;
+  let rerouting = false;
   let searchTimer;
   let searchResults = [];
   let destination = null;
@@ -78,7 +86,7 @@
   function setOrigin(latitude, longitude, recenter) {
     origin = [longitude, latitude];
     error = '';
-    status = 'Position détectée';
+    if (!isNavigating) status = 'Position détectée';
     if (locationMarker) locationMarker.setLatLng([latitude, longitude]);
     else locationMarker = L.circleMarker([latitude, longitude], {
       radius: 8,
@@ -184,6 +192,7 @@
 
   function chooseRoute(route) {
     selectedRoute = route;
+    routeProgressIndex = 0;
     if (map.routeLayer) map.removeLayer(map.routeLayer);
     map.routeLayer = L.geoJSON(route.raw.geometry, {
       style: {
@@ -194,10 +203,34 @@
         lineJoin: 'round',
       },
     }).addTo(map);
-    const bounds = L.latLngBounds(
-      route.raw.geometry.coordinates.map((coordinate) => [coordinate[1], coordinate[0]]),
+    if (isNavigating && origin) {
+      updateRemainingRoute(origin);
+      map.setView([origin[1], origin[0]], 17);
+    } else {
+      const bounds = L.latLngBounds(
+        route.raw.geometry.coordinates.map((coordinate) => [coordinate[1], coordinate[0]]),
+      );
+      map.fitBounds(bounds, { padding: [70, 70], maxZoom: 15 });
+    }
+  }
+
+  function updateRemainingRoute(position) {
+    const remaining = remainingRouteCoordinates(
+      selectedRoute.raw,
+      position,
+      routeProgressIndex,
     );
-    map.fitBounds(bounds, { padding: [70, 70], maxZoom: 15 });
+    routeProgressIndex = Math.max(routeProgressIndex, remaining.index);
+    if (remaining.coordinates.length < 2) return;
+    map.routeLayer.clearLayers();
+    map.routeLayer.addData({
+      type: 'Feature',
+      properties: {},
+      geometry: {
+        type: 'LineString',
+        coordinates: remaining.coordinates,
+      },
+    });
   }
 
   function startNavigation() {
@@ -207,18 +240,30 @@
     }
     isNavigating = true;
     navStep = selectedRoute.raw.legs[0]?.steps[0] ?? null;
+    routeProgressIndex = 0;
+    if (origin) {
+      updateRemainingRoute(origin);
+      map.setView([origin[1], origin[0]], 17);
+    }
     announceStep(navStep);
     status = 'Navigation active';
     watchId = navigator.geolocation?.watchPosition(
       (position) => {
         setOrigin(position.coords.latitude, position.coords.longitude, false);
+        const currentPosition = [position.coords.longitude, position.coords.latitude];
+        updateRemainingRoute(currentPosition);
+        map.panTo([position.coords.latitude, position.coords.longitude], {
+          animate: true,
+          duration: 0.5,
+        });
         const deviation = distanceFromRouteMeters(
-          [position.coords.longitude, position.coords.latitude],
+          currentPosition,
           selectedRoute.raw,
         );
-        if (deviation > 80) {
+        if (deviation > 80 && !rerouting) {
+          rerouting = true;
           status = 'Vous êtes hors du trajet';
-          calculateRoutes();
+          calculateRoutes().finally(() => { rerouting = false; });
         }
       },
       () => { error = 'Le suivi GPS a été interrompu.'; },

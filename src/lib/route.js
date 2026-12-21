@@ -34,6 +34,37 @@ export function distanceFromRouteMeters(point, route) {
   return minimum;
 }
 
+export function remainingRouteCoordinates(route, point, minimumIndex = 0) {
+  const coordinates = route?.geometry?.coordinates ?? [];
+  if (coordinates.length < 2) return { coordinates, index: 0 };
+
+  const searchStart = Math.max(0, Math.min(minimumIndex, coordinates.length - 2));
+  const latitudeScale = Math.cos(point[1] * Math.PI / 180);
+  let nearest = { index: searchStart, fraction: 0, distance: Infinity, coordinate: coordinates[searchStart] };
+
+  for (let index = searchStart; index < coordinates.length - 1; index += 1) {
+    const start = coordinates[index];
+    const end = coordinates[index + 1];
+    const dx = (end[0] - start[0]) * latitudeScale;
+    const dy = end[1] - start[1];
+    const px = (point[0] - start[0]) * latitudeScale;
+    const py = point[1] - start[1];
+    const lengthSquared = dx * dx + dy * dy;
+    const fraction = lengthSquared === 0
+      ? 0
+      : Math.max(0, Math.min(1, (px * dx + py * dy) / lengthSquared));
+    const coordinate = [
+      start[0] + (end[0] - start[0]) * fraction,
+      start[1] + (end[1] - start[1]) * fraction,
+    ];
+    const distance = haversineMeters(point, coordinate);
+    if (distance < nearest.distance) nearest = { index, fraction, distance, coordinate };
+  }
+
+  const remaining = [nearest.coordinate, ...coordinates.slice(nearest.index + 1)];
+  return { coordinates: remaining, index: nearest.index };
+}
+
 export function countComplexTurns(route) {
   if (!route?.legs) return 0;
   return route.legs.flatMap((leg) => leg.steps).filter((step) => {

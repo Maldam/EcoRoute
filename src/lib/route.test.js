@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { countComplexTurns, formatDistance, formatDuration, haversineMeters } from './route.js';
+import {
+  countComplexTurns,
+  formatDistance,
+  formatDuration,
+  haversineMeters,
+  remainingRouteCoordinates,
+} from './route.js';
 
 describe('route helpers', () => {
   it('formats metric distances and durations', () => {
@@ -23,5 +29,21 @@ describe('route helpers', () => {
 
   it('computes a positive haversine distance', () => {
     expect(haversineMeters([4.3528, 50.8467], [4.3528, 50.9467])).toBeGreaterThan(10000);
+  });
+
+  it('returns only the untravelled route from the nearest point', () => {
+    const route = { geometry: { coordinates: [[0, 0], [1, 0], [2, 0], [3, 0]] } };
+    const remaining = remainingRouteCoordinates(route, [1.5, 0]);
+
+    expect(remaining.index).toBe(1);
+    expect(remaining.coordinates).toEqual([[1.5, 0], [2, 0], [3, 0]]);
+  });
+
+  it('does not move the route progress backwards', () => {
+    const route = { geometry: { coordinates: [[0, 0], [1, 0], [2, 0], [3, 0]] } };
+    const remaining = remainingRouteCoordinates(route, [0.5, 0], 2);
+
+    expect(remaining.index).toBe(2);
+    expect(remaining.coordinates[0][0]).toBe(2);
   });
 });
