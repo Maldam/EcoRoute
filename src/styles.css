@@ -1,4 +1,0 @@
-@import 'maplibre-gl/dist/maplibre-gl.css';
-
-html, body { height: 100%; margin: 0; font-family: Inter, "Segoe UI", Arial, sans-serif; background: #eef2f7; }
-button, input, select { font: inherit; }
