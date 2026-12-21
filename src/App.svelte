@@ -38,6 +38,7 @@
   let offlineBasemapLayer;
   let locationMarker;
   let destinationMarker;
+  let locatingForRoute = false;
   let lastHeading = null;
   let headingUp = true;
   let watchId;
@@ -211,25 +212,42 @@
     }
   }
 
-  function locate() {
+  function getCurrentPosition() {
     if (!navigator.geolocation) {
-      error = 'La géolocalisation n’est pas disponible dans ce navigateur.';
-      return;
+      return Promise.reject(
+        new Error('La géolocalisation n’est pas disponible dans ce navigateur.'),
+      );
     }
+
+    return new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(
+        resolve,
+        reject,
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 },
+      );
+    });
+  }
+
+  function getLocationErrorMessage() {
+    return navigator.geolocation
+      ? 'Impossible d’obtenir votre position. Vérifiez les autorisations.'
+      : 'La géolocalisation n’est pas disponible dans ce navigateur.';
+  }
+
+  async function locate() {
     status = 'Recherche de la position…';
-    navigator.geolocation.getCurrentPosition(
-      (position) => setOrigin(
+    try {
+      const position = await getCurrentPosition();
+      setOrigin(
         position.coords.latitude,
         position.coords.longitude,
         true,
         position.coords.heading,
-      ),
-      () => {
-        error = 'Impossible d’obtenir votre position. Vérifiez les autorisations.';
-        status = 'Position indisponible';
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
-    );
+      );
+    } catch {
+      error = getLocationErrorMessage();
+      status = 'Position indisponible';
+    }
   }
 
   function setOrigin(latitude, longitude, recenter, heading = null) {
@@ -419,13 +437,33 @@
   async function calculateRoutes({
     trafficRefresh = false,
     refreshIncidents = false,
+    useCurrentPosition = false,
   } = {}) {
-    if (!origin) {
-      error = 'Détectez votre position avant de calculer un itinéraire.';
-      return;
-    }
     if (!destination) {
       error = 'Choisissez une destination.';
+      return;
+    }
+    if (useCurrentPosition) {
+      if (locatingForRoute) return;
+      locatingForRoute = true;
+      status = 'Recherche de votre position…';
+      try {
+        const position = await getCurrentPosition();
+        setOrigin(
+          position.coords.latitude,
+          position.coords.longitude,
+          true,
+          position.coords.heading,
+        );
+      } catch {
+        error = getLocationErrorMessage();
+        status = 'Position indisponible';
+        return;
+      } finally {
+        locatingForRoute = false;
+      }
+    } else if (!origin) {
+      error = 'Détectez votre position avant de calculer un itinéraire.';
       return;
     }
     error = '';
@@ -753,41 +791,75 @@
 
     {#if error}<div class="error" role="alert">{error}</div>{/if}
 
-    <section class="offline-card" aria-label="Navigation hors ligne">
-      <strong>Navigation hors ligne</strong>
-      {#if !offlineStatus.supported}
-        <span>Ce navigateur ne permet pas le stockage nécessaire au routage hors ligne.</span>
-      {:else if offlineStatus.installed}
-        <span>Carte et routage Belgique prêts · {(offlineStatus.size / 1024 / 1024).toFixed(0)} Mo</span>
-        <label class="offline-toggle">
-          <input type="checkbox" bind:checked={useOfflineRouting} />
-          Utiliser le calcul hors ligne
-        </label>
-        <button type="button" class="offline-remove" on:click={uninstallOfflinePack}>Supprimer les données</button>
-      {:else if downloadingOfflinePack}
-        <span>Téléchargement du paquet Belgique : {downloadProgress}%</span>
-        <progress max="100" value={downloadProgress}></progress>
-        <button type="button" class="offline-remove" on:click={() => downloadController?.abort()}>Annuler</button>
-      {:else}
-        <span>La carte et les données de routage Belgique seront téléchargées une fois, de préférence en Wi-Fi.</span>
-        <button type="button" class="offline-install" on:click={installOfflinePack}>Télécharger le paquet Belgique</button>
-      {/if}
-      <small>La recherche d’adresse nécessite encore une connexion. Choisissez votre destination avant de passer hors ligne.</small>
-      <small>© OpenStreetMap contributors · ODbL · © OpenMapTiles</small>
-    </section>
+    {#if !isNavigating}
+      <section class="offline-card" aria-label="Navigation hors ligne">
+        <div class="info-heading">
+          <strong>Navigation hors ligne</strong>
+          <details class="info-details">
+            <summary aria-label="Plus d’informations sur la navigation hors ligne" title="Plus d’informations">
+              <sup>i</sup>
+            </summary>
+            <div class="info-copy">
+              <p>
+                Téléchargez une fois la carte et le routage de Belgique, de préférence en Wi-Fi.
+                La recherche d’adresse nécessite encore une connexion : choisissez votre destination
+                avant de passer hors ligne.
+              </p>
+              <p>© OpenStreetMap contributors · ODbL · © OpenMapTiles</p>
+            </div>
+          </details>
+        </div>
+        {#if !offlineStatus.supported}
+          <span>Stockage hors ligne non pris en charge par ce navigateur.</span>
+        {:else if offlineStatus.installed}
+          <span>Carte et routage Belgique prêts · {(offlineStatus.size / 1024 / 1024).toFixed(0)} Mo</span>
+          <label class="offline-toggle">
+            <input type="checkbox" bind:checked={useOfflineRouting} />
+            Utiliser le calcul hors ligne
+          </label>
+          <button type="button" class="offline-remove" on:click={uninstallOfflinePack}>
+            Supprimer les données
+          </button>
+        {:else if downloadingOfflinePack}
+          <span>Téléchargement du paquet Belgique : {downloadProgress}%</span>
+          <progress max="100" value={downloadProgress}></progress>
+          <button type="button" class="offline-remove" on:click={() => downloadController?.abort()}>
+            Annuler
+          </button>
+        {:else}
+          <span>Carte et routage Belgique à télécharger.</span>
+          <button type="button" class="offline-install" on:click={installOfflinePack}>
+            Télécharger le paquet Belgique
+          </button>
+        {/if}
+      </section>
 
-    <section class="offline-card traffic-card" aria-label="Informations de circulation">
-      <strong>Circulation en temps réel</strong>
-      {#if trafficStatus}<span>{trafficStatus}</span>{/if}
-      {#if tomTomApiKey}
-        <small>TomTom tient compte du trafic pour calculer l’itinéraire. En navigation, l’itinéraire est actualisé toutes les 5 minutes quand Internet est disponible.</small>
-      {:else}
-        <span>Clé TomTom non configurée : les itinéraires ne tiennent pas compte du trafic en direct.</span>
-      {/if}
-      <small class="traffic-legend"><span></span> Rouge : ralentissement ou incident signalé</small>
-      <small>Les incidents enregistrés peuvent être proposés hors ligne avec leur ancienneté.</small>
-      <small>© TomTom · Données de circulation</small>
-    </section>
+      <section class="offline-card traffic-card" aria-label="Informations de circulation">
+        <div class="info-heading">
+          <strong>Circulation en temps réel</strong>
+          <details class="info-details">
+            <summary aria-label="Plus d’informations sur la circulation" title="Plus d’informations">
+              <sup>i</sup>
+            </summary>
+            <div class="info-copy">
+              <p>
+                TomTom tient compte du trafic pour calculer l’itinéraire. En navigation, il est
+                actualisé toutes les 5 minutes lorsque Internet est disponible. Les ralentissements
+                et incidents sont signalés en rouge.
+              </p>
+              <p>
+                Les incidents enregistrés peuvent être proposés hors ligne, avec leur ancienneté ;
+                ils ne modifient pas le calcul du trajet hors ligne.
+              </p>
+              <p>© TomTom · Données de circulation</p>
+            </div>
+          </details>
+        </div>
+        {#if trafficStatus}<span>{trafficStatus}</span>{/if}
+        {#if !tomTomApiKey}<span>Trafic en direct non configuré.</span>{/if}
+        <small>© TomTom · Données de circulation</small>
+      </section>
+    {/if}
 
     {#if navStep}
       <div class="instruction" aria-live="polite">
@@ -857,7 +929,14 @@
           </svg>
           <span>Ma position</span>
         </button>
-        <button type="button" class="primary" on:click={calculateRoutes}>Calculer</button>
+        <button
+          type="button"
+          class="primary"
+          disabled={locatingForRoute}
+          on:click={() => calculateRoutes({ useCurrentPosition: true })}
+        >
+          {locatingForRoute ? 'Localisation…' : 'Calculer'}
+        </button>
       </div>
     {/if}
 
