@@ -65,6 +65,26 @@ export function remainingRouteCoordinates(route, point, minimumIndex = 0) {
   return { coordinates: remaining, index: nearest.index };
 }
 
+export function polylineLengthMeters(coordinates) {
+  let distance = 0;
+  for (let index = 1; index < coordinates.length; index += 1) {
+    distance += haversineMeters(coordinates[index - 1], coordinates[index]);
+  }
+  return distance;
+}
+
+export function remainingRouteProgress(route, point, minimumIndex = 0) {
+  const remaining = remainingRouteCoordinates(route, point, minimumIndex);
+  const routeDistance = polylineLengthMeters(route?.geometry?.coordinates ?? []);
+  const remainingDistance = polylineLengthMeters(remaining.coordinates);
+  return {
+    ...remaining,
+    remainingFraction: routeDistance > 0
+      ? Math.min(1, remainingDistance / routeDistance)
+      : 1,
+  };
+}
+
 export function countComplexTurns(route) {
   if (!route?.legs) return 0;
   return route.legs.flatMap((leg) => leg.steps).filter((step) => {

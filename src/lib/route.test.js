@@ -4,6 +4,7 @@ import {
   formatDistance,
   formatDuration,
   haversineMeters,
+  remainingRouteProgress,
   remainingRouteCoordinates,
 } from './route.js';
 
@@ -45,5 +46,12 @@ describe('route helpers', () => {
 
     expect(remaining.index).toBe(2);
     expect(remaining.coordinates[0][0]).toBe(2);
+  });
+
+  it('calculates the untravelled fraction from the projected position', () => {
+    const route = { geometry: { coordinates: [[0, 0], [1, 0], [2, 0]] } };
+    const progress = remainingRouteProgress(route, [1, 0]);
+
+    expect(progress.remainingFraction).toBeCloseTo(0.5);
   });
 });

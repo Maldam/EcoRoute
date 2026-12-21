@@ -10,9 +10,15 @@
     enrichRoutes,
     formatDistance,
     formatDuration,
-    remainingRouteCoordinates,
+    polylineLengthMeters,
+    remainingRouteProgress,
   } from './lib/route.js';
   import { calculateTripCosts, estimateCo2 } from './lib/costs.js';
+  import {
+    analyzeRoadSafety,
+    estimateDurationWithMotorwaySpeed,
+    fetchRoadSafetyData,
+  } from './lib/road-safety.js';
   import { loadJson, saveJson } from './lib/storage.js';
   import {
     createOfflineRoute,
@@ -38,11 +44,23 @@
   let offlineBasemapLayer;
   let locationMarker;
   let destinationMarker;
+  let roadSafetyLayer;
   let locatingForRoute = false;
   let lastHeading = null;
   let headingUp = true;
   let watchId;
   let routeProgressIndex = 0;
+  let remainingDistanceMeters = 0;
+  let remainingDurationSeconds = 0;
+  let currentSpeedLimit = null;
+  let nextSpeedCamera = null;
+  let distanceToNextSpeedCameraMeters = 0;
+  let roadSafetyStatus = '';
+  let roadSafetyZones = [];
+  let roadSafetyCameras = [];
+  let roadSafetyRequestId = 0;
+  let roadSafetyController;
+  let roadSafetyTimeout;
   let rerouting = false;
   let searchTimers = {};
   let searchVersions = {};
@@ -101,6 +119,10 @@
     wearPerKm: 0.08,
   };
   let vehicles = loadJson('ecoroute-vehicles', [defaultVehicle]);
+  if (!Array.isArray(vehicles) || vehicles.length === 0) vehicles = [defaultVehicle];
+  const MOTORWAY_SPEED_OPTIONS = [70, 80, 90, 100, 110, 120, 130];
+  let motorwaySpeedKmh = loadJson('ecoroute-motorway-speed', 90);
+  if (!MOTORWAY_SPEED_OPTIONS.includes(motorwaySpeedKmh)) motorwaySpeedKmh = 90;
   const savedVehicleIndex = loadJson('ecoroute-vehicle-index', 0);
   let vehicleIndex = Number.isInteger(savedVehicleIndex) &&
     savedVehicleIndex >= 0 &&
@@ -130,6 +152,7 @@
       },
     );
     onlineBasemapLayer.addTo(map);
+    roadSafetyLayer = L.layerGroup().addTo(map);
     map.on('click', (event) => onMapClick(event));
     tomTomApiKey = getTomTomApiKey();
     try {
@@ -675,6 +698,20 @@
     error = '';
     routes = [];
     selectedRoute = null;
+    remainingDistanceMeters = 0;
+    remainingDurationSeconds = 0;
+    currentSpeedLimit = null;
+    nextSpeedCamera = null;
+    distanceToNextSpeedCameraMeters = 0;
+    roadSafetyStatus = '';
+    roadSafetyZones = [];
+    roadSafetyCameras = [];
+    roadSafetyRequestId += 1;
+    roadSafetyController?.abort();
+    window.clearTimeout(roadSafetyTimeout);
+    roadSafetyController = null;
+    roadSafetyTimeout = null;
+    roadSafetyLayer?.clearLayers();
     if (map?.routeLayer) {
       map.removeLayer(map.routeLayer);
       map.routeLayer = null;
@@ -961,8 +998,15 @@
   }
 
   function chooseRoute(route) {
-    selectedRoute = route;
+    selectedRoute = { ...route, estimatedDuration: route.duration };
+    route = selectedRoute;
     routeProgressIndex = 0;
+    roadSafetyZones = [];
+    roadSafetyCameras = [];
+    currentSpeedLimit = null;
+    nextSpeedCamera = null;
+    roadSafetyLayer.clearLayers();
+    roadSafetyStatus = 'Recherche des limitations et radars fixes…';
     if (map.routeLayer) map.removeLayer(map.routeLayer);
     if (map.trafficRouteLayer) map.removeLayer(map.trafficRouteLayer);
     map.routeLayer = L.geoJSON(route.raw.geometry, {
@@ -975,14 +1019,154 @@
       },
     }).addTo(map);
     drawTrafficRoute(route);
+    if (origin) updateRemainingRoute(origin);
     if (isNavigating && origin) {
-      updateRemainingRoute(origin);
       map.setView([origin[1], origin[0]], 17);
     } else {
       const bounds = L.latLngBounds(
         route.raw.geometry.coordinates.map((coordinate) => [coordinate[1], coordinate[0]]),
       );
       map.fitBounds(bounds, { padding: [70, 70], maxZoom: 15 });
+    }
+    refreshRoadSafety(route);
+  }
+
+  function getRoadSafetyRouteKey(route) {
+    const coordinates = route.raw.geometry.coordinates;
+    const indices = [0, 0.33, 0.66, 1].map((fraction) => (
+      Math.round((coordinates.length - 1) * fraction)
+    ));
+    return indices.map((index) => coordinates[index].map((value) => (
+      value.toFixed(3)
+    )).join(',')).join('|');
+  }
+
+  function getCachedRoadSafety(routeKey) {
+    const cached = loadJson('ecoroute-road-safety-cache', []);
+    return Array.isArray(cached)
+      ? cached.find((item) => (
+        item?.routeKey === routeKey &&
+        Number.isFinite(item.savedAt) &&
+        Array.isArray(item.elements)
+      )) ?? null
+      : null;
+  }
+
+  function saveCachedRoadSafety(routeKey, snapshot) {
+    const cached = loadJson('ecoroute-road-safety-cache', []);
+    const entries = Array.isArray(cached) ? cached : [];
+    saveJson('ecoroute-road-safety-cache', [
+      { routeKey, ...snapshot },
+      ...entries.filter((item) => item?.routeKey !== routeKey),
+    ].slice(0, 3));
+  }
+
+  async function refreshRoadSafety(route) {
+    roadSafetyController?.abort();
+    window.clearTimeout(roadSafetyTimeout);
+    roadSafetyController = null;
+    const requestId = ++roadSafetyRequestId;
+    const routeKey = getRoadSafetyRouteKey(route);
+    const cached = getCachedRoadSafety(routeKey);
+    let snapshot = null;
+    if (cached && (!navigator.onLine || Date.now() - cached.savedAt < 6 * 60 * 60 * 1000)) {
+      snapshot = cached;
+      roadSafetyStatus = `Données OpenStreetMap enregistrées ${formatTrafficAge(cached.savedAt)}`;
+    } else if (navigator.onLine) {
+      const controller = new AbortController();
+      roadSafetyController = controller;
+      const timeout = window.setTimeout(() => controller.abort(), 30000);
+      roadSafetyTimeout = timeout;
+      try {
+        snapshot = await fetchRoadSafetyData(route.raw.geometry.coordinates, {
+          signal: controller.signal,
+        });
+        if (requestId !== roadSafetyRequestId) return;
+        saveCachedRoadSafety(routeKey, snapshot);
+        roadSafetyStatus = 'Données OpenStreetMap actualisées';
+      } catch (requestError) {
+        if (requestId !== roadSafetyRequestId) return;
+        if (cached) {
+          snapshot = cached;
+          roadSafetyStatus = `OpenStreetMap indisponible; données enregistrées ${formatTrafficAge(cached.savedAt)}`;
+        } else {
+          roadSafetyStatus = `Limitations et radars indisponibles : ${requestError.message}`;
+        }
+      } finally {
+        window.clearTimeout(timeout);
+        if (roadSafetyController === controller) {
+          roadSafetyController = null;
+          roadSafetyTimeout = null;
+        }
+      }
+    } else if (cached) {
+      snapshot = cached;
+      roadSafetyStatus = `Hors ligne · données OpenStreetMap ${formatTrafficAge(cached.savedAt)}`;
+    } else {
+      roadSafetyStatus = 'Données de limitation et de radars indisponibles hors ligne.';
+    }
+
+    if (requestId !== roadSafetyRequestId || !snapshot) return;
+    let analysis;
+    try {
+      analysis = analyzeRoadSafety(route.raw.geometry.coordinates, snapshot.elements);
+    } catch (analysisError) {
+      roadSafetyStatus = `Données de sécurité routière invalides : ${analysisError.message}`;
+      return;
+    }
+    roadSafetyZones = analysis.zones;
+    roadSafetyCameras = analysis.cameras.sort(
+      (first, second) => first.distanceAlongMeters - second.distanceAlongMeters,
+    );
+    setEstimatedRouteDuration(route);
+    renderRoadSafetyCameras();
+    if (selectedRoute?.id === route.id && origin) updateRemainingRoute(origin);
+    const speedLimitCount = roadSafetyZones.filter((zone) => zone.speedLimitKmh).length;
+    roadSafetyStatus += ` · ${speedLimitCount} zones de vitesse, ${roadSafetyCameras.length} radars fixes`;
+  }
+
+  function renderRoadSafetyCameras() {
+    roadSafetyLayer.clearLayers();
+    const icon = L.divIcon({
+      className: 'speed-camera-icon',
+      html: '<span aria-hidden="true">📷</span>',
+      iconSize: [32, 32],
+      iconAnchor: [16, 16],
+    });
+    for (const camera of roadSafetyCameras) {
+      L.marker([camera.latitude, camera.longitude], {
+        icon,
+        title: 'Radar fixe — OpenStreetMap',
+      })
+        .bindPopup('Radar fixe répertorié dans OpenStreetMap')
+        .addTo(roadSafetyLayer);
+    }
+  }
+
+  function setEstimatedRouteDuration(route) {
+    const updatedRoute = {
+      ...route,
+      estimatedDuration: estimateDurationWithMotorwaySpeed(
+        route.duration,
+        roadSafetyZones,
+        motorwaySpeedKmh,
+      ),
+    };
+    routes = routes.map((item) => item.id === route.id ? updatedRoute : item);
+    if (selectedRoute?.id === route.id) selectedRoute = updatedRoute;
+    return updatedRoute;
+  }
+
+  function updateMotorwaySpeed(event) {
+    const selectedSpeed = Number(event.currentTarget.value);
+    if (!MOTORWAY_SPEED_OPTIONS.includes(selectedSpeed)) {
+      throw new Error('Choisissez une vitesse autoroutière valide.');
+    }
+    motorwaySpeedKmh = selectedSpeed;
+    saveJson('ecoroute-motorway-speed', motorwaySpeedKmh);
+    if (selectedRoute) {
+      setEstimatedRouteDuration(selectedRoute);
+      if (origin) updateRemainingRoute(origin);
     }
   }
 
@@ -1025,12 +1209,38 @@
   }
 
   function updateRemainingRoute(position) {
-    const remaining = remainingRouteCoordinates(
+    const remaining = remainingRouteProgress(
       selectedRoute.raw,
       position,
       routeProgressIndex,
     );
     routeProgressIndex = Math.max(routeProgressIndex, remaining.index);
+    remainingDistanceMeters = selectedRoute.distance * remaining.remainingFraction;
+    remainingDurationSeconds =
+      (selectedRoute.estimatedDuration ?? selectedRoute.duration) *
+      remaining.remainingFraction;
+    const routeGeometryDistance = polylineLengthMeters(selectedRoute.raw.geometry.coordinates);
+    const travelledDistance = routeGeometryDistance * (1 - remaining.remainingFraction);
+    const currentZone = roadSafetyZones.reduce((nearest, zone) => (
+      !nearest || Math.abs(zone.distanceAlongMeters - travelledDistance) <
+        Math.abs(nearest.distanceAlongMeters - travelledDistance)
+        ? zone
+        : nearest
+    ), null);
+    const maximumZoneDistance = Math.max(
+      300,
+      routeGeometryDistance / Math.max(1, roadSafetyZones.length - 1),
+    );
+    currentSpeedLimit = currentZone &&
+      Math.abs(currentZone.distanceAlongMeters - travelledDistance) <= maximumZoneDistance
+      ? currentZone.speedLimitKmh ?? null
+      : null;
+    nextSpeedCamera = roadSafetyCameras.find((camera) => (
+      camera.distanceAlongMeters >= travelledDistance - 30
+    )) ?? null;
+    distanceToNextSpeedCameraMeters = nextSpeedCamera
+      ? Math.max(0, nextSpeedCamera.distanceAlongMeters - travelledDistance)
+      : 0;
     drawTrafficRoute(selectedRoute, remaining);
     if (remaining.coordinates.length < 2) return;
     map.routeLayer.clearLayers();
@@ -1130,6 +1340,21 @@
     vehicleIndex = vehicles.length - 1;
     saveVehicles();
   }
+
+  function deleteVehicle() {
+    if (vehicles.length <= 1) return;
+    if (!window.confirm(`Supprimer le véhicule « ${vehicle.name} » ?`)) return;
+    vehicles = vehicles.filter((_, index) => index !== vehicleIndex);
+    vehicleIndex = Math.min(vehicleIndex, vehicles.length - 1);
+    saveVehicles();
+  }
+
+  function formatArrivalTime(seconds) {
+    return new Intl.DateTimeFormat('fr-BE', {
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(Date.now() + seconds * 1000));
+  }
 </script>
 
 <main class:driving={isNavigating}>
@@ -1172,17 +1397,35 @@
           title="Arrêter la navigation"
         >×</button>
       </div>
+      <div class="navigation-progress" aria-label="Progression du trajet">
+        <strong>{formatDistance(remainingDistanceMeters)} restants</strong>
+        <span>~{formatDuration(remainingDurationSeconds)} · arrivée {formatArrivalTime(remainingDurationSeconds)}</span>
+      </div>
+      <div class="navigation-road-safety" aria-label="Limitation de vitesse et radar">
+        <strong class="speed-limit-badge">{currentSpeedLimit ? `${currentSpeedLimit} km/h` : 'Limite inconnue'}</strong>
+        {#if nextSpeedCamera}
+          <span>📷 Radar fixe à {formatDistance(distanceToNextSpeedCameraMeters)}</span>
+        {:else if roadSafetyStatus.includes('Recherche')}
+          <span>Recherche des radars…</span>
+        {:else if roadSafetyStatus.includes('indisponible')}
+          <span>Données de radars indisponibles</span>
+        {:else}
+          <span>Aucun radar répertorié plus loin sur le trajet</span>
+        {/if}
+      </div>
       {#if showNavigationDetails}
         <div class="navigation-details">
+          <div>
+            <small>Trajet restant</small>
+            <strong>{formatDistance(remainingDistanceMeters)} · environ {formatDuration(remainingDurationSeconds)}</strong>
+            <small>Arrivée estimée à {formatArrivalTime(remainingDurationSeconds)}</small>
+          </div>
           {#if navStep}
             <button type="button" class="navigation-speak" on:click={() => announceStep(navStep)}>
               🔊 Répéter l’instruction
             </button>
           {/if}
           <div><small>Destination</small><strong>{destination?.label ?? 'Non définie'}</strong></div>
-          {#if selectedRoute}
-            <div><small>Itinéraire</small><strong>{formatDistance(selectedRoute.distance)} · {formatDuration(selectedRoute.duration)}</strong></div>
-          {/if}
           <button type="button" class="stop" on:click={stopNavigation}>Arrêter la navigation</button>
         </div>
       {/if}
@@ -1278,6 +1521,35 @@
         {#if trafficStatus}<span>{trafficStatus}</span>{/if}
         {#if !tomTomApiKey}<span>Trafic en direct non configuré.</span>{/if}
         <small>© TomTom · Données de circulation</small>
+      </section>
+
+      <section class="offline-card road-safety-card" aria-label="Limites de vitesse et radars fixes">
+        <strong>Limites de vitesse et radars fixes</strong>
+        <span>{roadSafetyStatus || 'Calculés après le choix d’un itinéraire.'}</span>
+        <small>
+          Données communautaires OpenStreetMap : elles peuvent être incomplètes ou anciennes.
+          Les points du trajet sont transmis à Overpass pour la recherche et les résultats sont
+          conservés localement. Respectez toujours les panneaux routiers. © OpenStreetMap contributors · ODbL
+        </small>
+      </section>
+
+      <section class="offline-card speed-settings" aria-label="Estimation du temps de trajet">
+        <label for="motorway-speed">Vitesse habituelle sur autoroute</label>
+        <div class="speed-setting-control">
+          <select
+            id="motorway-speed"
+            value={motorwaySpeedKmh}
+            on:change={updateMotorwaySpeed}
+          >
+            {#each MOTORWAY_SPEED_OPTIONS as speed}
+              <option value={speed}>{speed} km/h</option>
+            {/each}
+          </select>
+        </div>
+        <small>
+          Cette vitesse ajuste l’estimation du temps sur les tronçons autoroutiers détectés.
+          Les autres durées restent celles du calculateur d’itinéraire.
+        </small>
       </section>
 
       <section class="saved-place-settings" aria-label="Destinations enregistrées">
@@ -1530,6 +1802,13 @@
             {#each vehicles as item, index}<option value={index}>{item.name}</option>{/each}
           </select>
           <button type="button" on:click={addVehicle}>Ajouter</button>
+          <button
+            type="button"
+            class="delete-vehicle"
+            disabled={vehicles.length <= 1}
+            title={vehicles.length <= 1 ? 'Conservez au moins un véhicule' : `Supprimer ${vehicle.name}`}
+            on:click={deleteVehicle}
+          >Supprimer</button>
         </div>
         <label>Nom <input bind:value={vehicle.name} on:input={saveVehicles} /></label>
         <label>Motorisation
@@ -1583,7 +1862,7 @@
       <div class="routes">
         {#each routes as route}
           <button type="button" class:selected={selectedRoute?.id === route.id} on:click={() => chooseRoute(route)}>
-            <strong>{formatDuration(route.duration)} · {formatDistance(route.distance)}</strong>
+            <strong>{formatDuration(route.estimatedDuration ?? route.duration)} · {formatDistance(route.distance)}</strong>
             <span>{route.complexTurns} virage{route.complexTurns > 1 ? 's' : ''} à gauche complexe estimé{route.complexTurns > 1 ? 's' : ''}</span>
             {#if route.trafficDelaySeconds > 0}<span>Retard trafic estimé : {formatDuration(route.trafficDelaySeconds)}</span>{/if}
             {#if selectedRoute?.id === route.id}<span>{calculateTripCosts(route.distance, vehicle).total.toFixed(2)} € · {estimateCo2(route.distance, vehicle).toFixed(1)} kg CO₂</span>{/if}
