@@ -64,15 +64,14 @@ export function formatPhotonFeature(feature) {
   const street = properties.street ?? '';
   const houseNumber = properties.housenumber ?? '';
   const streetAddress = [street, houseNumber].filter(Boolean).join(' ');
+  const address = streetAddress || properties.name || '';
   const name = properties.name &&
-    ![street, streetAddress].some((addressPart) => (
-      normalizeText(properties.name) === normalizeText(addressPart)
-    ))
+    normalizeText(properties.name) !== normalizeText(address)
     ? properties.name
     : '';
   const label = [
     name,
-    streetAddress || properties.name,
+    address,
     properties.postcode,
     properties.city ?? properties.locality,
   ].filter(Boolean).join(', ');

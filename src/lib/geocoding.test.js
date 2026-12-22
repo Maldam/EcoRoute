@@ -38,6 +38,17 @@ describe('address search helpers', () => {
     }).label).toBe('Rue de la Loi 16, 1000, Bruxelles');
   });
 
+  it('does not repeat a named street when Photon omits its street property', () => {
+    expect(formatPhotonFeature({
+      properties: {
+        name: 'Route de Beaumont',
+        postcode: '7022',
+        city: 'Mons',
+      },
+      geometry: { coordinates: [4.024, 50.394] },
+    }).label).toBe('Route de Beaumont, 7022, Mons');
+  });
+
   it.each([
     ['Rue de la Loi 16, Bruxelles', '16'],
     ['16 Rue de la Loi, Bruxelles', '16'],
