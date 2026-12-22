@@ -24,7 +24,9 @@
   } from './lib/cycling.js';
   import { fetchValhallaRoute } from './lib/directions.js';
   import {
-    formatPhotonFeature,
+    buildPhotonSearchUrl,
+    extractHouseNumber,
+    formatPhotonResults,
     mergeAddressCache,
     searchCachedAddresses,
   } from './lib/geocoding.js';
@@ -445,23 +447,25 @@
       ...searchTimers,
       [key]: window.setTimeout(async () => {
         try {
-          const endpoint =
-            'https://photon.komoot.io/api/?limit=6&lang=fr&bbox=2.54,49.48,6.40,51.51&q=' +
-            encodeURIComponent(searchTextValue);
-          const response = await fetch(endpoint);
+          const response = await fetch(buildPhotonSearchUrl(searchTextValue));
           if (!response.ok) throw new Error(`Recherche indisponible (${response.status})`);
           const data = await response.json();
           if (searchVersions[key] !== version) return;
-          const results = (data.features ?? [])
-            .map(formatPhotonFeature)
-            .filter(Boolean);
+          const results = formatPhotonResults(data.features ?? [], searchTextValue);
           addressCache = mergeAddressCache(addressCache, results);
+          let cacheError = '';
           try {
             localStorage.setItem('ecoroute-address-cache', JSON.stringify(addressCache));
           } catch (storageError) {
-            error = `Impossible d’enregistrer les adresses hors ligne : ${storageError.message}`;
+            cacheError = `Impossible d’enregistrer les adresses hors ligne : ${storageError.message}`;
           }
           updateResults(results);
+          const requestedHouseNumber = extractHouseNumber(searchTextValue);
+          error = results.length
+            ? cacheError
+            : requestedHouseNumber
+              ? `Le numéro ${requestedHouseNumber} n’est pas répertorié dans OpenStreetMap. Vérifiez le numéro ou choisissez une adresse proche.`
+              : '';
         } catch (requestError) {
           if (searchVersions[key] !== version) return;
           const cachedResults = searchCachedAddresses(
