@@ -8,11 +8,13 @@
     "predev": "node scripts/copy-valhalla-assets.js",
     "build": "vite build",
     "prebuild": "node scripts/copy-valhalla-assets.js",
+    "postinstall": "patch-package",
     "preview": "vite preview",
     "test": "vitest run"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "patch-package": "^8.0.1",
     "svelte": "^5.62.0",
     "vite": "^8.4.5",
     "vitest": "^5.1.2"

@@ -1,0 +1,101 @@
+diff --git a/node_modules/valhalla-wasm/dist/routingCore.js b/node_modules/valhalla-wasm/dist/routingCore.js
+index 75c9c78..5724400 100644
+--- a/node_modules/valhalla-wasm/dist/routingCore.js
++++ b/node_modules/valhalla-wasm/dist/routingCore.js
+@@ -171,10 +171,10 @@ function decodePolyline(encoded, precision = 1e6) {
+     }
+     return coordinates;
+ }
+-function performRouting(valhallaRouter, start, end) {
++function performRouting(valhallaRouter, start, end, costing = 'auto') {
+     const routingRequest = {
+         locations: [{ lon: start[0], lat: start[1] }, { lon: end[0], lat: end[1] }],
+-        costing: 'auto',
++        costing,
+         units: 'miles',
+     };
+     const routeResult = valhallaRouter.route(JSON.stringify(routingRequest));
+@@ -212,7 +212,7 @@ export function createRoutingEngine(opts) {
+     let valhallaRouter = null;
+     const mounted = new Set();
+     return async function route(request) {
+-        const { start, end, regions } = request;
++        const { start, end, regions, costing = 'auto' } = request;
+         if (!wasmModule) {
+             wasmModule = await opts.initModule();
+             try {
+@@ -236,7 +236,7 @@ export function createRoutingEngine(opts) {
+             valhallaRouter = new wasmModule.ValhallaRouter(JSON.stringify(getValhallaConfig()));
+         }
+         opts.onProgress?.('Computing route…');
+-        return performRouting(valhallaRouter, start, end);
++        return performRouting(valhallaRouter, start, end, costing);
+     };
+ }
+ //# sourceMappingURL=routingCore.js.map
+\ No newline at end of file
+diff --git a/node_modules/valhalla-wasm/dist/types.d.ts b/node_modules/valhalla-wasm/dist/types.d.ts
+index 9e1220e..c47ddff 100644
+--- a/node_modules/valhalla-wasm/dist/types.d.ts
++++ b/node_modules/valhalla-wasm/dist/types.d.ts
+@@ -7,6 +7,8 @@ export interface LineString {
+ export interface RoutingRequest {
+     start: [number, number];
+     end: [number, number];
++    /** Valhalla route profile. Defaults to driving when omitted. */
++    costing?: 'auto' | 'bicycle' | 'pedestrian';
+     /**
+      * Which tile regions to mount for this request, e.g. ["US-CO", "US-WY"].
+      * Each id is resolved to a tile source by the configured TileSourceFactory.
+diff --git a/node_modules/valhalla-wasm/web/routingCore.ts b/node_modules/valhalla-wasm/web/routingCore.ts
+index fdea807..ec8b1f0 100644
+--- a/node_modules/valhalla-wasm/web/routingCore.ts
++++ b/node_modules/valhalla-wasm/web/routingCore.ts
+@@ -171,10 +171,15 @@ function decodePolyline(encoded: string, precision = 1e6): [number, number][] {
+     return coordinates;
+ }
+ 
+-function performRouting(valhallaRouter: any, start: number[], end: number[]): RoutingResponse {
++function performRouting(
++    valhallaRouter: any,
++    start: number[],
++    end: number[],
++    costing: RoutingRequest['costing'] = 'auto',
++): RoutingResponse {
+     const routingRequest = {
+         locations: [{ lon: start[0], lat: start[1] }, { lon: end[0], lat: end[1] }],
+-        costing: 'auto',
++        costing,
+         units: 'miles',
+     };
+ 
+@@ -226,7 +231,7 @@ export function createRoutingEngine(opts: RoutingEngineOptions) {
+     const mounted = new Set<string>();
+ 
+     return async function route(request: RoutingRequest): Promise<RoutingResponse> {
+-        const { start, end, regions } = request;
++        const { start, end, regions, costing = 'auto' } = request;
+ 
+         if (!wasmModule) {
+             wasmModule = await opts.initModule();
+@@ -249,6 +254,6 @@ export function createRoutingEngine(opts: RoutingEngineOptions) {
+         }
+ 
+         opts.onProgress?.('Computing route…');
+-        return performRouting(valhallaRouter, start, end);
++        return performRouting(valhallaRouter, start, end, costing);
+     };
+ }
+diff --git a/node_modules/valhalla-wasm/web/types.ts b/node_modules/valhalla-wasm/web/types.ts
+index 732efb4..008d33a 100644
+--- a/node_modules/valhalla-wasm/web/types.ts
++++ b/node_modules/valhalla-wasm/web/types.ts
+@@ -10,6 +10,8 @@ export interface LineString {
+ export interface RoutingRequest {
+     start: [number, number];
+     end: [number, number];
++    /** Valhalla route profile. Defaults to driving when omitted. */
++    costing?: 'auto' | 'bicycle' | 'pedestrian';
+     /**
+      * Which tile regions to mount for this request, e.g. ["US-CO", "US-WY"].
+      * Each id is resolved to a tile source by the configured TileSourceFactory.

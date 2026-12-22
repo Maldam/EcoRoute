@@ -3,6 +3,8 @@ import { FileSource, PMTiles, TileType } from 'pmtiles';
 const OFFLINE_DIRECTORY = 'offline_maps';
 const ROUTING_FILE = 'BE_routing.tar';
 const BASEMAP_FILE = 'BE.pmtiles';
+const PACK_VERSION_FILE = 'pack-version';
+const PACK_VERSION = '2';
 const MANIFEST_URL = `${import.meta.env.BASE_URL}offline-data/manifest.json`;
 
 function resolvePackAsset(assetPath) {
@@ -93,9 +95,17 @@ export async function getOfflineRoutingStatus() {
       routingFile.getFile(),
       basemapFile.getFile(),
     ]);
+    let versionText = '';
+    try {
+      const versionFile = await directory.getFileHandle(PACK_VERSION_FILE);
+      versionText = await (await versionFile.getFile()).text();
+    } catch (error) {
+      if (error.name !== 'NotFoundError') throw error;
+    }
     return {
       supported: true,
       installed: routing.size > 0 && basemap.size > 0,
+      currentVersion: versionText === PACK_VERSION,
       size: routing.size + basemap.size,
     };
   } catch (error) {
@@ -205,6 +215,13 @@ export async function downloadOfflinePack({ signal, onProgress }) {
     throw new Error('Espace libre insuffisant pour installer les cartes et le routage.');
   }
 
+  const root = await navigator.storage.getDirectory();
+  const directory = await root.getDirectoryHandle(OFFLINE_DIRECTORY, { create: true });
+  try {
+    await directory.removeEntry(PACK_VERSION_FILE);
+  } catch (error) {
+    if (error.name !== 'NotFoundError') throw error;
+  }
   await downloadFile(routing, ROUTING_FILE, {
     signal, onProgress, progressOffset: 0, totalSize,
   });
@@ -212,13 +229,17 @@ export async function downloadOfflinePack({ signal, onProgress }) {
     signal, onProgress, progressOffset: routing.compressedSize, totalSize,
   });
   await loadOfflineBasemap();
+  const versionFile = await directory.getFileHandle(PACK_VERSION_FILE, { create: true });
+  const versionWriter = await versionFile.createWritable();
+  await versionWriter.write(PACK_VERSION);
+  await versionWriter.close();
   onProgress?.(100);
 }
 
 export async function removeOfflinePack() {
   const root = await navigator.storage.getDirectory();
   const directory = await root.getDirectoryHandle(OFFLINE_DIRECTORY);
-  for (const file of [ROUTING_FILE, BASEMAP_FILE]) {
+  for (const file of [ROUTING_FILE, BASEMAP_FILE, PACK_VERSION_FILE]) {
     try {
       await directory.removeEntry(file);
     } catch (error) {

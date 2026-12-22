@@ -19,6 +19,15 @@
     estimateDurationWithMotorwaySpeed,
     fetchRoadSafetyData,
   } from './lib/road-safety.js';
+  import {
+    fetchCyclingInfrastructure,
+  } from './lib/cycling.js';
+  import { fetchValhallaRoute } from './lib/directions.js';
+  import {
+    formatPhotonFeature,
+    mergeAddressCache,
+    searchCachedAddresses,
+  } from './lib/geocoding.js';
   import { loadJson, saveJson } from './lib/storage.js';
   import {
     createOfflineRoute,
@@ -61,6 +70,10 @@
   let roadSafetyRequestId = 0;
   let roadSafetyController;
   let roadSafetyTimeout;
+  let cyclingNetworkLayer;
+  let cyclingStatus = '';
+  let cyclingController;
+  let cyclingRequestId = 0;
   let rerouting = false;
   let searchTimers = {};
   let searchVersions = {};
@@ -81,6 +94,7 @@
   let showNavigationDetails = false;
   let searchText = '';
   let originSearchText = '';
+  let addressCache = loadJson('ecoroute-address-cache', []);
   let savedPlaces = loadJson('ecoroute-saved-places', []);
   let savedPlaceName = '';
   let savedPlaceAddress = '';
@@ -90,9 +104,10 @@
   let showSavedPlaceForm = false;
   let navStep = null;
   let mode = 'fast';
+  let travelMode = loadJson('ecoroute-travel-mode', 'car');
   let sensitivity = 'intermediate';
   let activeTab = '';
-  let offlineStatus = { supported: false, installed: false };
+  let offlineStatus = { supported: false, installed: false, currentVersion: false };
   let useOfflineRouting = false;
   let downloadingOfflinePack = false;
   let downloadProgress = 0;
@@ -106,8 +121,11 @@
   const TRAFFIC_REFRESH_INTERVAL = 5 * 60 * 1000;
   const INCIDENT_REFRESH_INTERVAL = 15 * 60 * 1000;
   const MAX_ROUTE_STOPS = 18;
+  const TRAVEL_MODES = ['car', 'bicycle', 'pedestrian'];
 
   if (!Array.isArray(savedPlaces)) savedPlaces = [];
+  if (!Array.isArray(addressCache)) addressCache = [];
+  if (!TRAVEL_MODES.includes(travelMode)) travelMode = 'car';
 
   const defaultVehicle = {
     name: 'Voiture actuelle',
@@ -168,6 +186,7 @@
     trafficRefreshTimer = window.setInterval(() => {
       if (
         isNavigating &&
+        travelMode === 'car' &&
         navigator.onLine &&
         tomTomApiKey &&
         !useOfflineRouting &&
@@ -183,6 +202,7 @@
       window.removeEventListener('online', onNetworkRestored);
       window.clearInterval(trafficRefreshTimer);
       downloadController?.abort();
+      cyclingController?.abort();
       map?.remove();
     };
   });
@@ -250,7 +270,7 @@
     if (!window.confirm('Supprimer les données de routage hors ligne de la Belgique ?')) return;
     try {
       await removeOfflinePack();
-      offlineStatus = { ...offlineStatus, installed: false, size: 0 };
+      offlineStatus = { ...offlineStatus, installed: false, currentVersion: false, size: 0 };
       useOfflineRouting = false;
       showOnlineBasemap();
       status = 'Données hors ligne supprimées';
@@ -406,8 +426,18 @@
     window.clearTimeout(searchTimers[key]);
     const version = (searchVersions[key] ?? 0) + 1;
     searchVersions = { ...searchVersions, [key]: version };
-    if (query.trim().length < 3) {
+    const searchTextValue = query.trim();
+    if (searchTextValue.length < 3) {
       updateResults([]);
+      return;
+    }
+
+    if (!navigator.onLine) {
+      const results = searchCachedAddresses(searchTextValue, addressCache, savedPlaces);
+      updateResults(results);
+      error = results.length
+        ? ''
+        : 'Adresse absente des recherches enregistrées. Cherchez-la en ligne ou choisissez une destination enregistrée.';
       return;
     }
 
@@ -417,27 +447,44 @@
         try {
           const endpoint =
             'https://photon.komoot.io/api/?limit=6&lang=fr&bbox=2.54,49.48,6.40,51.51&q=' +
-            encodeURIComponent(query.trim());
+            encodeURIComponent(searchTextValue);
           const response = await fetch(endpoint);
           if (!response.ok) throw new Error(`Recherche indisponible (${response.status})`);
           const data = await response.json();
           if (searchVersions[key] !== version) return;
-          updateResults(data.features.map((feature) => ({
-            label: [
-              feature.properties.name,
-              feature.properties.housenumber,
-              feature.properties.street,
-              feature.properties.postcode,
-              feature.properties.city,
-            ].filter(Boolean).join(', '),
-            longitude: feature.geometry.coordinates[0],
-            latitude: feature.geometry.coordinates[1],
-          })));
+          const results = (data.features ?? [])
+            .map(formatPhotonFeature)
+            .filter(Boolean);
+          addressCache = mergeAddressCache(addressCache, results);
+          try {
+            localStorage.setItem('ecoroute-address-cache', JSON.stringify(addressCache));
+          } catch (storageError) {
+            error = `Impossible d’enregistrer les adresses hors ligne : ${storageError.message}`;
+          }
+          updateResults(results);
         } catch (requestError) {
-          if (searchVersions[key] === version) error = requestError.message;
+          if (searchVersions[key] !== version) return;
+          const cachedResults = searchCachedAddresses(
+            searchTextValue,
+            addressCache,
+            savedPlaces,
+          );
+          updateResults(cachedResults);
+          error = cachedResults.length
+            ? 'Connexion indisponible : suggestions provenant des adresses enregistrées.'
+            : requestError.message;
         }
       }, 350),
     };
+  }
+
+  function setTravelMode(nextMode) {
+    if (!TRAVEL_MODES.includes(nextMode)) return;
+    if (travelMode === nextMode) return;
+    travelMode = nextMode;
+    saveJson('ecoroute-travel-mode', travelMode);
+    clearCalculatedRoutes();
+    cyclingStatus = '';
   }
 
   function searchOrigin() {
@@ -712,6 +759,10 @@
     roadSafetyController = null;
     roadSafetyTimeout = null;
     roadSafetyLayer?.clearLayers();
+    cyclingController?.abort();
+    cyclingRequestId += 1;
+    cyclingNetworkLayer?.clearLayers();
+    cyclingStatus = '';
     if (map?.routeLayer) {
       map.removeLayer(map.routeLayer);
       map.routeLayer = null;
@@ -726,6 +777,7 @@
   function onNetworkRestored() {
     if (
       isNavigating &&
+      travelMode === 'car' &&
       origin &&
       destination &&
       tomTomApiKey &&
@@ -867,6 +919,16 @@
     trafficRefreshInProgress = true;
     status = 'Calcul des itinéraires…';
     try {
+      if (travelMode !== 'car') {
+        routes = [await fetchValhallaRoute(routeWaypoints, travelMode)];
+        chooseRoute(routes[0]);
+        status = travelMode === 'bicycle'
+          ? 'Itinéraire vélo trouvé'
+          : 'Itinéraire piéton trouvé';
+        trafficStatus = 'Le trafic automobile n’est pas appliqué à ce mode.';
+        return;
+      }
+
       let usedTomTom = false;
       let trafficWarning = '';
       if (tomTomApiKey) {
@@ -955,6 +1017,11 @@
       status = 'Données hors ligne manquantes';
       return;
     }
+    if (travelMode !== 'car' && !offlineStatus.currentVersion) {
+      error = 'Mettez à jour le paquet Belgique pour utiliser le vélo ou la marche hors ligne.';
+      status = 'Mise à jour des données hors ligne requise';
+      return;
+    }
 
     status = 'Calcul hors ligne…';
     let worker;
@@ -973,12 +1040,13 @@
         worker.postMessage({
           waypoints: routeWaypoints,
           regions: ['BE'],
+          costing: travelMode === 'car' ? 'auto' : travelMode,
         });
       });
       routes = [createOfflineRoute(result)];
       chooseRoute(routes[0]);
       status = 'Itinéraire calculé hors ligne';
-      await applyCachedTrafficToRoute(routes[0]);
+      if (travelMode === 'car') await applyCachedTrafficToRoute(routes[0]);
     } catch (routeError) {
       error = `Calcul hors ligne impossible : ${routeError.message}`;
       status = 'Erreur de calcul hors ligne';
@@ -1006,12 +1074,24 @@
     currentSpeedLimit = null;
     nextSpeedCamera = null;
     roadSafetyLayer.clearLayers();
-    roadSafetyStatus = 'Recherche des limitations et radars fixes…';
+    roadSafetyStatus = travelMode === 'car'
+      ? 'Recherche des limitations et radars fixes…'
+      : '';
+    cyclingController?.abort();
+    cyclingRequestId += 1;
+    cyclingNetworkLayer?.clearLayers();
+    cyclingStatus = travelMode === 'bicycle'
+      ? 'Recherche des RAVeL et pistes cyclables…'
+      : '';
     if (map.routeLayer) map.removeLayer(map.routeLayer);
     if (map.trafficRouteLayer) map.removeLayer(map.trafficRouteLayer);
     map.routeLayer = L.geoJSON(route.raw.geometry, {
       style: {
-        color: '#16a34a',
+        color: travelMode === 'bicycle'
+          ? '#8b5cf6'
+          : travelMode === 'pedestrian'
+            ? '#2563eb'
+            : '#16a34a',
         weight: 7,
         opacity: 0.9,
         lineCap: 'round',
@@ -1028,7 +1108,55 @@
       );
       map.fitBounds(bounds, { padding: [70, 70], maxZoom: 15 });
     }
-    refreshRoadSafety(route);
+    if (travelMode === 'car') refreshRoadSafety(route);
+    if (travelMode === 'bicycle') refreshCyclingNetwork(route);
+  }
+
+  async function refreshCyclingNetwork(route) {
+    cyclingController?.abort();
+    const requestId = ++cyclingRequestId;
+    if (cyclingNetworkLayer) {
+      cyclingNetworkLayer.clearLayers();
+      cyclingNetworkLayer.addTo(map);
+    }
+    if (!navigator.onLine) {
+      cyclingStatus = 'Hors ligne : le trajet reste affiché en mauve; le réseau cyclable détaillé nécessite une connexion.';
+      return;
+    }
+
+    const controller = new AbortController();
+    cyclingController = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 30000);
+    try {
+      const network = await fetchCyclingInfrastructure(
+        route.raw.geometry.coordinates,
+        { signal: controller.signal },
+      );
+      if (requestId !== cyclingRequestId) return;
+      if (!cyclingNetworkLayer) {
+        cyclingNetworkLayer = L.geoJSON(network, {
+          style: (feature) => ({
+            color: feature.properties.kind === 'cycleway' ? '#ec4899' : '#7e22ce',
+            weight: feature.properties.kind === 'cycleway' ? 5 : 4,
+            opacity: 0.9,
+          }),
+          onEachFeature: (feature, layer) => {
+            if (feature.properties.name) layer.bindPopup(feature.properties.name);
+          },
+        }).addTo(map);
+      } else {
+        cyclingNetworkLayer.addData(network);
+      }
+      cyclingStatus = network.features.length
+        ? `${network.features.length} tronçons cyclables répertoriés`
+        : 'Aucun RAVeL ou tronçon cyclable répertorié près du trajet.';
+    } catch (requestError) {
+      if (requestId !== cyclingRequestId) return;
+      cyclingStatus = `Réseau cyclable indisponible : ${requestError.message}`;
+    } finally {
+      window.clearTimeout(timeout);
+      if (cyclingController === controller) cyclingController = null;
+    }
   }
 
   function getRoadSafetyRouteKey(route) {
@@ -1401,18 +1529,20 @@
         <strong>{formatDistance(remainingDistanceMeters)} restants</strong>
         <span>~{formatDuration(remainingDurationSeconds)} · arrivée {formatArrivalTime(remainingDurationSeconds)}</span>
       </div>
-      <div class="navigation-road-safety" aria-label="Limitation de vitesse et radar">
-        <strong class="speed-limit-badge">{currentSpeedLimit ? `${currentSpeedLimit} km/h` : 'Limite inconnue'}</strong>
-        {#if nextSpeedCamera}
-          <span>📷 Radar fixe à {formatDistance(distanceToNextSpeedCameraMeters)}</span>
-        {:else if roadSafetyStatus.includes('Recherche')}
-          <span>Recherche des radars…</span>
-        {:else if roadSafetyStatus.includes('indisponible')}
-          <span>Données de radars indisponibles</span>
-        {:else}
-          <span>Aucun radar répertorié plus loin sur le trajet</span>
-        {/if}
-      </div>
+      {#if travelMode === 'car'}
+        <div class="navigation-road-safety" aria-label="Limitation de vitesse et radar">
+          <strong class="speed-limit-badge">{currentSpeedLimit ? `${currentSpeedLimit} km/h` : 'Limite inconnue'}</strong>
+          {#if nextSpeedCamera}
+            <span>📷 Radar fixe à {formatDistance(distanceToNextSpeedCameraMeters)}</span>
+          {:else if roadSafetyStatus.includes('Recherche')}
+            <span>Recherche des radars…</span>
+          {:else if roadSafetyStatus.includes('indisponible')}
+            <span>Données de radars indisponibles</span>
+          {:else}
+            <span>Aucun radar répertorié plus loin sur le trajet</span>
+          {/if}
+        </div>
+      {/if}
       {#if showNavigationDetails}
         <div class="navigation-details">
           <div>
@@ -1465,8 +1595,8 @@
             <div class="info-copy">
               <p>
                 Téléchargez une fois la carte et le routage de Belgique, de préférence en Wi-Fi.
-                La recherche d’adresse nécessite encore une connexion : choisissez votre destination
-                avant de passer hors ligne.
+                Les adresses déjà recherchées et les destinations enregistrées sont conservées sur
+                cet appareil. Une nouvelle adresse doit d’abord être recherchée en ligne.
               </p>
               <p>© OpenStreetMap contributors · ODbL · © OpenMapTiles</p>
             </div>
@@ -1474,29 +1604,41 @@
         </div>
         {#if !offlineStatus.supported}
           <span>Stockage hors ligne non pris en charge par ce navigateur.</span>
+        {:else if downloadingOfflinePack}
+          <span>Mise à jour du paquet Belgique : {downloadProgress}%</span>
+          <progress max="100" value={downloadProgress}></progress>
+          <button type="button" class="offline-remove" on:click={() => downloadController?.abort()}>
+            Annuler
+          </button>
         {:else if offlineStatus.installed}
+          {#if offlineStatus.currentVersion}
           <span>Carte et routage Belgique prêts · {(offlineStatus.size / 1024 / 1024).toFixed(0)} Mo</span>
+          {:else}
+            <span>Ancien paquet disponible pour la voiture · mise à jour requise pour le vélo et la marche.</span>
+            <button type="button" class="offline-install" on:click={installOfflinePack}>
+              Mettre à jour le paquet Belgique
+            </button>
+          {/if}
           <label class="offline-toggle">
-            <input type="checkbox" bind:checked={useOfflineRouting} />
+            <input
+              type="checkbox"
+              bind:checked={useOfflineRouting}
+              disabled={!offlineStatus.currentVersion && travelMode !== 'car'}
+            />
             Utiliser le calcul hors ligne
           </label>
           <button type="button" class="offline-remove" on:click={uninstallOfflinePack}>
             Supprimer les données
           </button>
-        {:else if downloadingOfflinePack}
-          <span>Téléchargement du paquet Belgique : {downloadProgress}%</span>
-          <progress max="100" value={downloadProgress}></progress>
-          <button type="button" class="offline-remove" on:click={() => downloadController?.abort()}>
-            Annuler
-          </button>
         {:else}
-          <span>Carte et routage Belgique à télécharger.</span>
+          <span>Paquet Belgique à télécharger ou à mettre à jour (voiture, vélo et piéton).</span>
           <button type="button" class="offline-install" on:click={installOfflinePack}>
             Télécharger le paquet Belgique
           </button>
         {/if}
       </section>
 
+      {#if travelMode === 'car'}
       <section class="offline-card traffic-card" aria-label="Informations de circulation">
         <div class="info-heading">
           <strong>Circulation en temps réel</strong>
@@ -1551,6 +1693,7 @@
           Les autres durées restent celles du calculateur d’itinéraire.
         </small>
       </section>
+      {/if}
 
       <section class="saved-place-settings" aria-label="Destinations enregistrées">
         <div class="saved-place-heading">
@@ -1571,7 +1714,7 @@
                 id="saved-place-address"
                 bind:value={savedPlaceAddress}
                 on:input={searchSavedPlaceAddress}
-                placeholder="Rechercher une adresse"
+                placeholder="Rue de la Loi 16, Bruxelles"
               />
               {#if savedPlaceResults.length}
                 <ul>
@@ -1663,7 +1806,7 @@
                 id="origin-search"
                 bind:value={originSearchText}
                 on:input={searchOrigin}
-                placeholder="Adresse ou position actuelle"
+                placeholder="Rue de la Loi 16, Bruxelles"
                 aria-label="Adresse de départ"
               />
               {#if originSearchResults.length}
@@ -1709,7 +1852,7 @@
                   id={`stop-${stop.id}`}
                   value={stop.searchText}
                   on:input={(event) => searchStop(stop.id, event)}
-                  placeholder="Rechercher une adresse"
+                  placeholder="Rue de la Loi 16, Bruxelles"
                   aria-label={`Adresse de l’arrêt ${index + 1}`}
                 />
                 {#if stop.searchResults.length}
@@ -1780,7 +1923,7 @@
                 id="destination-search"
                 bind:value={searchText}
                 on:input={searchDestination}
-                placeholder="Rechercher une adresse en Belgique"
+                placeholder="Rue de la Loi 16, Bruxelles"
                 aria-label="Adresse d’arrivée"
               />
               {#if searchResults.length}
@@ -1833,6 +1976,37 @@
     {/if}
 
     {#if !isNavigating}
+      <div class="travel-modes" role="group" aria-label="Mode de déplacement">
+        <button
+          type="button"
+          class:active={travelMode === 'car'}
+          aria-pressed={travelMode === 'car'}
+          on:click={() => setTravelMode('car')}
+        ><span aria-hidden="true">🚗</span> Voiture</button>
+        <button
+          type="button"
+          class:active={travelMode === 'bicycle'}
+          aria-pressed={travelMode === 'bicycle'}
+          on:click={() => setTravelMode('bicycle')}
+        ><span aria-hidden="true">🚲</span> Vélo</button>
+        <button
+          type="button"
+          class:active={travelMode === 'pedestrian'}
+          aria-pressed={travelMode === 'pedestrian'}
+          on:click={() => setTravelMode('pedestrian')}
+        ><span aria-hidden="true">🚶</span> À pied</button>
+      </div>
+      {#if travelMode === 'bicycle'}
+        <div class="cycling-legend" aria-live="polite">
+          <span><i class="cycling-route-key"></i>RAVeL et itinéraires vélo</span>
+          <span><i class="cycling-path-key"></i>Pistes cyclables</span>
+          <small>{cyclingStatus || 'Affichés sur la carte après le calcul du trajet.'}</small>
+          <small>Données OpenStreetMap parfois incomplètes; le trajet est transmis à Overpass.</small>
+        </div>
+      {/if}
+    {/if}
+
+    {#if !isNavigating && travelMode === 'car'}
       <div class="modes">
         <button type="button" class:active={mode === 'fast'} on:click={() => mode = 'fast'}>Rapide</button>
         <button type="button" class:active={mode === 'economical'} on:click={() => mode = 'economical'}>Économique</button>
@@ -1843,6 +2017,8 @@
           <select bind:value={sensitivity}><option value="light">Légère</option><option value="intermediate">Intermédiaire</option><option value="strong">Renforcée</option></select>
         </label>
       {/if}
+    {/if}
+    {#if !isNavigating}
       <div class="actions route-actions">
         <button
           type="button"
@@ -1865,11 +2041,11 @@
             <strong>{formatDuration(route.estimatedDuration ?? route.duration)} · {formatDistance(route.distance)}</strong>
             <span>{route.complexTurns} virage{route.complexTurns > 1 ? 's' : ''} à gauche complexe estimé{route.complexTurns > 1 ? 's' : ''}</span>
             {#if route.trafficDelaySeconds > 0}<span>Retard trafic estimé : {formatDuration(route.trafficDelaySeconds)}</span>{/if}
-            {#if selectedRoute?.id === route.id}<span>{calculateTripCosts(route.distance, vehicle).total.toFixed(2)} € · {estimateCo2(route.distance, vehicle).toFixed(1)} kg CO₂</span>{/if}
+            {#if travelMode === 'car' && selectedRoute?.id === route.id}<span>{calculateTripCosts(route.distance, vehicle).total.toFixed(2)} € · {estimateCo2(route.distance, vehicle).toFixed(1)} kg CO₂</span>{/if}
           </button>
         {/each}
       </div>
-      {#if vehicleCosts}
+      {#if vehicleCosts && travelMode === 'car'}
         <div class="cost">
           <span>Carburant/énergie <strong>{vehicleCosts.energyCost.toFixed(2)} €</strong></span>
           <span>Usure estimée <strong>{vehicleCosts.wearCost.toFixed(2)} €</strong></span>

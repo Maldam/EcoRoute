@@ -1,5 +1,33 @@
-import { describe, expect, it } from 'vitest';
-import { combineOfflineRouteSegments, createOfflineRoute } from './offline.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  combineOfflineRouteSegments,
+  createOfflineRoute,
+  getOfflineRoutingStatus,
+} from './offline.js';
+
+afterEach(() => vi.unstubAllGlobals());
+
+function stubOfflineFiles(files) {
+  vi.stubGlobal('navigator', {
+    storage: {
+      getDirectory: async () => ({
+        getDirectoryHandle: async () => ({
+          getFileHandle: async (name) => {
+            if (!(name in files)) {
+              throw Object.assign(new Error('File not found'), { name: 'NotFoundError' });
+            }
+            return {
+              getFile: async () => ({
+                size: files[name].length,
+                text: async () => files[name],
+              }),
+            };
+          },
+        }),
+      }),
+    },
+  });
+}
 
 describe('createOfflineRoute', () => {
   it('combines sequential offline route segments without duplicating waypoints', () => {
@@ -44,5 +72,29 @@ describe('createOfflineRoute', () => {
     expect(() => createOfflineRoute({ success: false })).toThrow(
       'Le moteur hors ligne a renvoyé un itinéraire invalide.',
     );
+  });
+
+  it('recognizes an old installed pack and marks it as needing the multimodal update', async () => {
+    stubOfflineFiles({ 'BE_routing.tar': 'routing', 'BE.pmtiles': 'map' });
+
+    await expect(getOfflineRoutingStatus()).resolves.toMatchObject({
+      supported: true,
+      installed: true,
+      currentVersion: false,
+    });
+  });
+
+  it('recognizes the current offline pack version', async () => {
+    stubOfflineFiles({
+      'BE_routing.tar': 'routing',
+      'BE.pmtiles': 'map',
+      'pack-version': '2',
+    });
+
+    await expect(getOfflineRoutingStatus()).resolves.toMatchObject({
+      supported: true,
+      installed: true,
+      currentVersion: true,
+    });
   });
 });

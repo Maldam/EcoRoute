@@ -10,6 +10,68 @@ export function haversineMeters(a, b) {
   return earthRadius * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
 }
 
+export function sampleRouteCoordinates(
+  coordinates,
+  sampleSpacingMeters = 500,
+  maximumSamples = 180,
+) {
+  if (!Array.isArray(coordinates) || coordinates.length < 2) return [];
+  if (
+    !Number.isFinite(sampleSpacingMeters) ||
+    sampleSpacingMeters <= 0 ||
+    !Number.isInteger(maximumSamples) ||
+    maximumSamples < 2
+  ) {
+    throw new Error('Paramètres invalides pour échantillonner le trajet.');
+  }
+
+  const segmentDistances = [];
+  let totalDistance = 0;
+  for (let index = 1; index < coordinates.length; index += 1) {
+    const distance = haversineMeters(coordinates[index - 1], coordinates[index]);
+    segmentDistances.push(distance);
+    totalDistance += distance;
+  }
+  if (totalDistance === 0) return [];
+
+  const count = Math.min(
+    maximumSamples,
+    Math.max(2, Math.ceil(totalDistance / sampleSpacingMeters)),
+  );
+  const interval = totalDistance / (count - 1);
+  const samples = [];
+  let segmentIndex = 0;
+  let distanceBeforeSegment = 0;
+
+  for (let sampleIndex = 0; sampleIndex < count; sampleIndex += 1) {
+    const distanceAlongMeters = sampleIndex === count - 1
+      ? totalDistance
+      : sampleIndex * interval;
+    while (
+      segmentIndex < segmentDistances.length - 1 &&
+      distanceBeforeSegment + segmentDistances[segmentIndex] < distanceAlongMeters
+    ) {
+      distanceBeforeSegment += segmentDistances[segmentIndex];
+      segmentIndex += 1;
+    }
+
+    const segmentLength = segmentDistances[segmentIndex];
+    const fraction = segmentLength > 0
+      ? Math.min(1, (distanceAlongMeters - distanceBeforeSegment) / segmentLength)
+      : 0;
+    const start = coordinates[segmentIndex];
+    const end = coordinates[segmentIndex + 1];
+    samples.push({
+      coordinate: [
+        start[0] + (end[0] - start[0]) * fraction,
+        start[1] + (end[1] - start[1]) * fraction,
+      ],
+      distanceAlongMeters,
+    });
+  }
+  return samples;
+}
+
 export function pointToSegmentDistanceMeters(point, start, end) {
   const [px, py] = point;
   const [ax, ay] = start;

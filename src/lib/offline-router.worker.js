@@ -17,6 +17,10 @@ const route = createRoutingEngine({
 
 self.addEventListener('message', async (event) => {
   try {
+    const costing = event.data.costing ?? 'auto';
+    if (!['auto', 'bicycle', 'pedestrian'].includes(costing)) {
+      throw new Error('Mode de déplacement hors ligne invalide.');
+    }
     const waypoints = event.data.waypoints ?? [event.data.start, event.data.end];
     const segments = [];
     for (let index = 0; index < waypoints.length - 1; index += 1) {
@@ -24,6 +28,7 @@ self.addEventListener('message', async (event) => {
         start: waypoints[index],
         end: waypoints[index + 1],
         regions: event.data.regions,
+        costing,
       }));
     }
     self.postMessage(combineOfflineRouteSegments(segments));

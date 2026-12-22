@@ -20,7 +20,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build Valhalla driving graph
+      - name: Build Valhalla car, bicycle and pedestrian graph
         env:
           VALHALLA_IMAGE: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
         run: |
@@ -40,8 +40,8 @@ jobs:
             --mjolnir-timezone /custom_files/BE_valhalla/tz_world.sqlite \
             --mjolnir-admin /custom_files/BE_valhalla/admins.sqlite \
             > "$work/BE_valhalla.json"
-          jq '.mjolnir.include_bicycle = false
-            | .mjolnir.include_pedestrian = false
+          jq '.mjolnir.include_bicycle = true
+            | .mjolnir.include_pedestrian = true
             | .additional_data = (.additional_data // {})
             | .additional_data.elevation = ""' \
             "$work/BE_valhalla.json" > "$work/BE_valhalla/config.json"
@@ -107,7 +107,7 @@ jobs:
             gh release create offline-belgium-v1 \
               "$work/BE_routing.tar.gz" "$work/BE.pmtiles" "$work/manifest.json" \
               --title "EcoRoute — données hors ligne Belgique" \
-              --notes "Carte vectorielle et graphe routier automobile, générés depuis les données OpenStreetMap de Geofabrik. © OpenStreetMap contributors, ODbL; © OpenMapTiles."
+              --notes "Carte vectorielle et graphe routier voiture, vélo et piéton, générés depuis les données OpenStreetMap de Geofabrik. © OpenStreetMap contributors, ODbL; © OpenMapTiles."
           fi
 
       - name: Setup Node

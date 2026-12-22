@@ -1,4 +1,8 @@
-import { haversineMeters, pointToSegmentDistanceMeters } from './route.js';
+import {
+  haversineMeters,
+  pointToSegmentDistanceMeters,
+  sampleRouteCoordinates,
+} from './route.js';
 
 const OVERPASS_URLS = [
   'https://overpass-api.de/api/interpreter',
@@ -11,48 +15,7 @@ const MAX_QUERY_SAMPLES = 180;
 const MAX_MATCH_DISTANCE_METERS = 45;
 
 function routeSamples(coordinates) {
-  const segmentDistances = [];
-  let totalDistance = 0;
-  for (let index = 1; index < coordinates.length; index += 1) {
-    const distance = haversineMeters(coordinates[index - 1], coordinates[index]);
-    segmentDistances.push(distance);
-    totalDistance += distance;
-  }
-  if (totalDistance === 0) return [];
-
-  const count = Math.min(MAX_QUERY_SAMPLES, Math.max(2, Math.ceil(totalDistance / 500)));
-  const interval = totalDistance / (count - 1);
-  const samples = [];
-  let segmentIndex = 0;
-  let distanceBeforeSegment = 0;
-
-  for (let sampleIndex = 0; sampleIndex < count; sampleIndex += 1) {
-    const distanceAlongMeters = sampleIndex === count - 1
-      ? totalDistance
-      : sampleIndex * interval;
-    while (
-      segmentIndex < segmentDistances.length - 1 &&
-      distanceBeforeSegment + segmentDistances[segmentIndex] < distanceAlongMeters
-    ) {
-      distanceBeforeSegment += segmentDistances[segmentIndex];
-      segmentIndex += 1;
-    }
-
-    const segmentLength = segmentDistances[segmentIndex];
-    const fraction = segmentLength > 0
-      ? Math.min(1, (distanceAlongMeters - distanceBeforeSegment) / segmentLength)
-      : 0;
-    const start = coordinates[segmentIndex];
-    const end = coordinates[segmentIndex + 1];
-    samples.push({
-      coordinate: [
-        start[0] + (end[0] - start[0]) * fraction,
-        start[1] + (end[1] - start[1]) * fraction,
-      ],
-      distanceAlongMeters,
-    });
-  }
-  return samples;
+  return sampleRouteCoordinates(coordinates, 500, MAX_QUERY_SAMPLES);
 }
 
 export function buildRoadSafetyQuery(coordinates) {

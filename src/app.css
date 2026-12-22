@@ -199,6 +199,16 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
 .instruction span { color: #64748b; }
 .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
 .modes button.active { border-color: #16a34a; background: #ecfdf5; color: #166534; font-weight: 700; }
+.travel-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
+.travel-modes button { display: flex; min-height: 48px; align-items: center; justify-content: center; gap: 5px; border: 1px solid #dbe3ec; border-radius: 10px; background: #fff; padding: 6px; color: #475569; font-size: 13px; }
+.travel-modes button span { font-size: 20px; }
+.travel-modes button.active { border-color: #16a34a; background: #ecfdf5; color: #166534; font-weight: 750; }
+.cycling-legend { display: grid; gap: 5px; margin: 8px 0; border: 1px solid #e9d5ff; border-radius: 10px; background: #faf5ff; padding: 8px 10px; color: #4c1d95; font-size: 12px; }
+.cycling-legend span { display: flex; align-items: center; gap: 7px; }
+.cycling-legend i { width: 18px; height: 4px; border-radius: 2px; }
+.cycling-route-key { background: #7e22ce; }
+.cycling-path-key { background: #ec4899; }
+.cycling-legend small { color: #64748b; line-height: 1.35; }
 .sensitivity { display: grid; grid-template-columns: 1fr 150px; align-items: center; margin-top: 8px; font-size: 14px; }
 .sensitivity select, .vehicles select, .vehicles input, .vehicle-row select {
   min-height: 38px; border: 1px solid #dbe3ec; border-radius: 8px; background: #fff; padding: 6px 8px;

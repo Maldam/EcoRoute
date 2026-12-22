@@ -6,6 +6,7 @@ import {
   haversineMeters,
   remainingRouteProgress,
   remainingRouteCoordinates,
+  sampleRouteCoordinates,
 } from './route.js';
 
 describe('route helpers', () => {
@@ -53,5 +54,13 @@ describe('route helpers', () => {
     const progress = remainingRouteProgress(route, [1, 0]);
 
     expect(progress.remainingFraction).toBeCloseTo(0.5);
+  });
+
+  it('samples a route at regular distances and includes both endpoints', () => {
+    const samples = sampleRouteCoordinates([[4, 50], [4.1, 50]], 500, 10);
+
+    expect(samples).toHaveLength(10);
+    expect(samples[0].coordinate).toEqual([4, 50]);
+    expect(samples.at(-1).coordinate).toEqual([4.1, 50]);
   });
 });
