@@ -94,7 +94,9 @@
   let wakeLockRequestId = 0;
   let wakeLockStatus = '';
   let isMapOpening = false;
-  let mapOpeningTimer;
+  let showStartupCover = true;
+  let isStartupCoverFolding = false;
+  let startupPhaseTimer;
   let startupPending = true;
   let startupStatus = 'Ouverture de la carte…';
   let rerouting = false;
@@ -239,7 +241,7 @@
       window.clearInterval(trafficRefreshTimer);
       window.clearTimeout(cyclingViewportTimer);
       window.clearTimeout(parkAndRideTimer);
-      window.clearTimeout(mapOpeningTimer);
+      window.clearTimeout(startupPhaseTimer);
       downloadController?.abort();
       cyclingController?.abort();
       parkAndRideController?.abort();
@@ -336,19 +338,28 @@
     });
   }
 
-  function beginMapOpening(prefersReducedMotion) {
+  function waitForStartupPhase(duration) {
+    return new Promise((resolve) => {
+      startupPhaseTimer = window.setTimeout(resolve, duration);
+    });
+  }
+
+  async function beginMapOpening(prefersReducedMotion) {
     if (prefersReducedMotion) {
+      showStartupCover = false;
       startupStatus = 'Recherche de votre position…';
-      return Promise.resolve();
+      return;
     }
 
+    await waitForStartupPhase(900);
+    isStartupCoverFolding = true;
+    await waitForStartupPhase(760);
+    showStartupCover = false;
+    isStartupCoverFolding = false;
     isMapOpening = true;
-    return new Promise((resolve) => {
-      mapOpeningTimer = window.setTimeout(() => {
-        isMapOpening = false;
-        resolve();
-      }, 1800);
-    });
+    startupStatus = 'Ouverture de la carte…';
+    await waitForStartupPhase(1400);
+    isMapOpening = false;
   }
 
   async function completeStartup(mapOpening, initialLocation, prefersReducedMotion) {
@@ -1812,7 +1823,31 @@
     class:map-opening={isMapOpening}
     aria-label="Carte interactive"
   ></div>
-  {#if startupPending}
+  {#if startupPending && showStartupCover}
+    <div
+      class="startup-cover"
+      class:folding={isStartupCoverFolding}
+      aria-hidden="true"
+    >
+      <div class="cover-emblem">
+        <svg class="belgium-logo" viewBox="0 0 80 90">
+          <path d="M27 5 43 9 54 4 65 15 62 27 73 37 64 48 67 59 55 65 51 77 40 85 31 79 24 84 17 74 8 69 12 57 5 47 14 38 11 27 19 19Z" />
+          <path class="belgium-route" d="M17 65C30 58 31 43 42 45S54 28 64 19" />
+          <circle cx="17" cy="65" r="3.5" />
+          <circle cx="64" cy="19" r="3.5" />
+        </svg>
+        <div class="cover-wordmark">
+          <strong>EcoRoute</strong>
+          <span>LA ROUTE AUTREMENT</span>
+        </div>
+      </div>
+      <div class="cover-country">Belgique</div>
+      <div class="cover-subtitle">Carte routière écologique</div>
+      <div class="cover-corner cover-corner-top"></div>
+      <div class="cover-corner cover-corner-bottom"></div>
+    </div>
+  {/if}
+  {#if startupPending && !showStartupCover}
     <div class="startup-status" role="status" aria-live="polite">
       <span class="startup-spinner" aria-hidden="true"></span>
       <span>{startupStatus}</span>

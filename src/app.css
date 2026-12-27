@@ -23,10 +23,111 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
 .map.map-opening {
   z-index: 1;
   transform-origin: center;
-  animation: map-opening 1800ms cubic-bezier(.2,.8,.25,1) both;
+  animation: map-opening 1400ms cubic-bezier(.2,.8,.25,1) both;
   pointer-events: none;
   will-change: clip-path, transform;
 }
+.startup-cover {
+  position: absolute;
+  z-index: 1100;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  transform-origin: top center;
+  transform-style: preserve-3d;
+  border: 12px solid #735b3d;
+  background-color: #e8d5ad;
+  background-image:
+    radial-gradient(ellipse at 18% 22%, rgb(255 255 255 / 32%), transparent 48%),
+    repeating-linear-gradient(3deg, transparent 0 7px, rgb(111 87 52 / 4%) 8px 9px);
+  box-shadow: inset 0 0 0 2px rgb(255 247 224 / 72%), inset 0 0 60px rgb(89 63 35 / 18%);
+  color: #284936;
+}
+.startup-cover::before {
+  position: absolute;
+  inset: 18px;
+  border: 1px solid rgb(88 72 45 / 46%);
+  content: '';
+  pointer-events: none;
+}
+.startup-cover.folding {
+  animation: cover-fold-up 760ms cubic-bezier(.72,0,.86,.35) forwards;
+}
+.cover-emblem {
+  position: absolute;
+  top: 42%;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: clamp(18px, 4vw, 42px);
+  transform: translate(-50%, -50%);
+}
+.belgium-logo {
+  width: clamp(64px, 10vw, 112px);
+  height: auto;
+  overflow: visible;
+  filter: drop-shadow(0 4px 3px rgb(73 57 37 / 22%));
+}
+.belgium-logo path:first-child {
+  fill: #a9bf91;
+  stroke: #395c42;
+  stroke-linejoin: round;
+  stroke-width: 2.5;
+}
+.belgium-logo .belgium-route {
+  fill: none;
+  stroke: #bd563c;
+  stroke-linecap: round;
+  stroke-width: 3;
+}
+.belgium-logo circle { fill: #f7e9c9; stroke: #bd563c; stroke-width: 2; }
+.cover-wordmark { display: grid; gap: 5px; }
+.cover-wordmark strong {
+  color: #214b39;
+  font-size: clamp(42px, 8vw, 88px);
+  font-weight: 780;
+  letter-spacing: -.065em;
+  line-height: 1;
+}
+.cover-wordmark span {
+  color: #725b3c;
+  font-size: clamp(10px, 1.5vw, 14px);
+  font-weight: 750;
+  letter-spacing: .24em;
+}
+.cover-country {
+  position: absolute;
+  top: 60%;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #a34a34;
+  font-family: Georgia, serif;
+  font-size: clamp(24px, 4vw, 38px);
+  font-style: italic;
+  letter-spacing: .18em;
+}
+.cover-subtitle {
+  position: absolute;
+  top: calc(60% + 50px);
+  left: 50%;
+  transform: translateX(-50%);
+  color: #725b3c;
+  font-size: 13px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.cover-corner {
+  position: absolute;
+  width: 42px;
+  height: 42px;
+  border-color: #a98651;
+  border-style: solid;
+  opacity: .8;
+}
+.cover-corner-top { top: 36px; right: 36px; border-width: 2px 2px 0 0; }
+.cover-corner-bottom { bottom: 36px; left: 36px; border-width: 0 0 2px 2px; }
 .startup-status {
   position: absolute;
   z-index: 950;
@@ -318,31 +419,36 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
 .park-and-ride-icon.free { background: #16a34a; }
 @keyframes map-opening {
   0% {
-    clip-path: inset(44% 48%);
-    transform: perspective(1100px) rotateY(82deg) rotateX(-76deg) scale(.08);
+    clip-path: inset(0 49%);
+    transform: perspective(1100px) rotateY(84deg) scaleX(.04);
     filter: brightness(.65);
   }
-  28% {
-    clip-path: inset(0 25%);
-    transform: perspective(1100px) rotateY(0) rotateX(-38deg) scale(.55, .82);
+  32% {
+    clip-path: inset(0 32%);
+    transform: perspective(1100px) rotateY(34deg) scaleX(.4);
     filter: brightness(.82);
   }
-  58% {
-    clip-path: inset(20% 0);
-    transform: perspective(1100px) rotateY(0) rotateX(0) scale(.96, .72);
+  68% {
+    clip-path: inset(0 8%);
+    transform: perspective(1100px) rotateY(-7deg) scaleX(.92);
     filter: brightness(.92);
   }
-  82% {
+  86% {
     clip-path: inset(0);
-    transform: perspective(1100px) rotateY(-7deg) rotateX(0) scale(1.02);
+    transform: perspective(1100px) rotateY(3deg) scaleX(1.02);
     filter: brightness(1);
   }
   100% { clip-path: inset(0); transform: none; filter: none; }
 }
+@keyframes cover-fold-up {
+  0% { transform: perspective(1400px) rotateX(0) translateY(0); opacity: 1; }
+  48% { transform: perspective(1400px) rotateX(-18deg) translateY(-20vh); opacity: 1; }
+  100% { transform: perspective(1400px) rotateX(-72deg) translateY(-110vh); opacity: 0; }
+}
 @keyframes startup-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
-  .map-opening, .startup-spinner { animation: none; }
+  .map-opening, .startup-cover, .startup-spinner { animation: none; }
 }
 @media (max-width: 640px) {
   .panel { top: auto; bottom: 8px; left: 8px; width: calc(100% - 16px); max-height: 52%; }
@@ -350,4 +456,12 @@ main { position: relative; width: 100%; height: 100svh; overflow: hidden; }
   .compass-button { top: 12px; right: 12px; }
   .driving .compass-button { top: auto; right: 12px; bottom: 20px; }
   .navigation-overlay { top: 8px; left: 8px; width: min(440px, calc(100% - 16px)); }
+  .startup-cover { border-width: 8px; }
+  .startup-cover::before { inset: 10px; }
+  .cover-emblem { flex-direction: column; gap: 12px; text-align: center; }
+  .cover-wordmark { justify-items: center; }
+  .cover-country { top: 67%; }
+  .cover-subtitle { top: calc(67% + 42px); font-size: 10px; }
+  .cover-corner-top { top: 22px; right: 22px; }
+  .cover-corner-bottom { bottom: 22px; left: 22px; }
 }
