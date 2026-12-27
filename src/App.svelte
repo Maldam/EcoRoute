@@ -93,8 +93,10 @@
   let wakeLock = null;
   let wakeLockRequestId = 0;
   let wakeLockStatus = '';
-  let showMapUnfold = false;
-  let mapUnfoldTimer;
+  let isMapOpening = false;
+  let mapOpeningTimer;
+  let startupPending = true;
+  let startupStatus = 'Ouverture de la carte…';
   let rerouting = false;
   let searchTimers = {};
   let searchVersions = {};
@@ -223,10 +225,11 @@
       }
     }, TRAFFIC_REFRESH_INTERVAL);
     refreshOfflineStatus();
-    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      showMapUnfold = true;
-      mapUnfoldTimer = window.setTimeout(() => { showMapUnfold = false; }, 2100);
-    }
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const initialLocation = getCurrentPosition()
+      .then((position) => ({ position }))
+      .catch(() => ({ position: null }));
+    void completeStartup(beginMapOpening(prefersReducedMotion), initialLocation, prefersReducedMotion);
     scheduleMapOverlayRefresh();
     window.requestAnimationFrame(() => map.invalidateSize());
     return () => {
@@ -236,7 +239,7 @@
       window.clearInterval(trafficRefreshTimer);
       window.clearTimeout(cyclingViewportTimer);
       window.clearTimeout(parkAndRideTimer);
-      window.clearTimeout(mapUnfoldTimer);
+      window.clearTimeout(mapOpeningTimer);
       downloadController?.abort();
       cyclingController?.abort();
       parkAndRideController?.abort();
@@ -331,6 +334,56 @@
         { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 },
       );
     });
+  }
+
+  function beginMapOpening(prefersReducedMotion) {
+    if (prefersReducedMotion) {
+      startupStatus = 'Recherche de votre position…';
+      return Promise.resolve();
+    }
+
+    isMapOpening = true;
+    return new Promise((resolve) => {
+      mapOpeningTimer = window.setTimeout(() => {
+        isMapOpening = false;
+        resolve();
+      }, 1800);
+    });
+  }
+
+  async function completeStartup(mapOpening, initialLocation, prefersReducedMotion) {
+    await mapOpening;
+    startupStatus = 'Recherche de votre position…';
+    const { position } = await initialLocation;
+    if (position) {
+      setOrigin(
+        position.coords.latitude,
+        position.coords.longitude,
+        false,
+        position.coords.heading,
+      );
+      startupStatus = 'Zoom sur votre position…';
+      const location = [position.coords.latitude, position.coords.longitude];
+      if (prefersReducedMotion) {
+        map.setView(location, 15);
+      } else {
+        await new Promise((resolve) => {
+          let timeout;
+          const finishZoom = () => {
+            window.clearTimeout(timeout);
+            map.off('moveend', finishZoom);
+            resolve();
+          };
+          map.once('moveend', finishZoom);
+          timeout = window.setTimeout(finishZoom, 1400);
+          map.flyTo(location, 15, { duration: 1.1 });
+        });
+      }
+    } else {
+      error = getLocationErrorMessage();
+      status = 'Position indisponible';
+    }
+    startupPending = false;
   }
 
   function getLocationErrorMessage() {
@@ -1753,17 +1806,16 @@
 </script>
 
 <main class:driving={isNavigating}>
-  <div bind:this={mapElement} class="map" aria-label="Carte interactive"></div>
-  {#if showMapUnfold}
-    <div class="map-unfold" aria-hidden="true">
-      <div class="map-fold-sheet">
-        {#each [0, 1, 2, 3, 4, 5, 6, 7] as fold}
-          <div
-            class="map-fold-panel"
-            style={`--fold-row-angle: ${fold < 4 ? '-82deg' : '82deg'}; --fold-column-angle: ${fold % 4 < 2 ? '-82deg' : '82deg'}; --fold-delay: ${fold % 4 === 0 ? 0 : fold % 4 === 1 ? 320 : 640}ms;`}
-          ></div>
-        {/each}
-      </div>
+  <div
+    bind:this={mapElement}
+    class="map"
+    class:map-opening={isMapOpening}
+    aria-label="Carte interactive"
+  ></div>
+  {#if startupPending}
+    <div class="startup-status" role="status" aria-live="polite">
+      <span class="startup-spinner" aria-hidden="true"></span>
+      <span>{startupStatus}</span>
     </div>
   {/if}
   {#if isNavigating}
@@ -1847,8 +1899,8 @@
         </div>
       {/if}
     </div>
-  {:else}
-  <section class="panel" aria-label="Recherche et itinéraire">
+  {:else if !startupPending}
+  <section class="panel" aria-label="Recherche et itinéraire" transition:fade={{ duration: 240 }}>
     <header class="brand">
       <div><strong>EcoRoute</strong><span>{status}</span></div>
       {#if !isNavigating}
