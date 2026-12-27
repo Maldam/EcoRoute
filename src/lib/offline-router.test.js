@@ -29,7 +29,11 @@ describe('offline route profiles', () => {
       regions: ['BE'],
     };
 
-    await route({ ...request, costing: 'bicycle' });
+    await route({
+      ...request,
+      costing: 'bicycle',
+      costingOptions: { bicycle: { use_roads: 0.15 } },
+    });
     await route({ ...request, costing: 'pedestrian' });
     await route(request);
 
@@ -38,5 +42,6 @@ describe('offline route profiles', () => {
       'pedestrian',
       'auto',
     ]);
+    expect(requests[0].costing_options).toEqual({ bicycle: { use_roads: 0.15 } });
   });
 });

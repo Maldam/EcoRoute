@@ -147,6 +147,66 @@ export function remainingRouteProgress(route, point, minimumIndex = 0) {
   };
 }
 
+export function getNextRouteStep(route, travelledMeters = 0) {
+  if (!Array.isArray(route?.legs) || !Number.isFinite(travelledMeters)) return null;
+
+  let distanceAlongMeters = 0;
+  let lastStep = null;
+  let index = 0;
+  for (const leg of route.legs) {
+    for (const step of leg.steps ?? []) {
+      const stepDistance = Number.isFinite(step.distance) ? Math.max(0, step.distance) : 0;
+      if (index > 0 && distanceAlongMeters >= travelledMeters - 3) {
+        return {
+          step,
+          distanceMeters: Math.max(0, distanceAlongMeters - travelledMeters),
+        };
+      }
+      lastStep = {
+        step,
+        distanceMeters: Math.max(0, distanceAlongMeters + stepDistance - travelledMeters),
+      };
+      distanceAlongMeters += stepDistance;
+      index += 1;
+    }
+  }
+  return lastStep;
+}
+
+export function formatManeuverInstruction(step) {
+  const instruction = step?.maneuver?.instruction;
+  if (typeof instruction === 'string' && instruction.trim()) return instruction;
+
+  const maneuver = step?.maneuver ?? {};
+  const modifier = String(maneuver.modifier ?? '')
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const direction = {
+    left: 'à gauche',
+    slight_left: 'légèrement à gauche',
+    sharp_left: 'franchement à gauche',
+    right: 'à droite',
+    slight_right: 'légèrement à droite',
+    sharp_right: 'franchement à droite',
+    straight: 'tout droit',
+    uturn: 'faites demi-tour',
+    uturn_left: 'faites demi-tour à gauche',
+    uturn_right: 'faites demi-tour à droite',
+  }[modifier] ?? '';
+  const street = step?.name ? ` sur ${step.name}` : '';
+
+  if (maneuver.type === 'arrive') return 'Vous êtes arrivé à destination';
+  if (maneuver.type === 'roundabout') {
+    return `Prenez le rond-point${direction ? ` ${direction}` : ''}${street}`;
+  }
+  if (maneuver.type === 'merge') return `Rejoignez${street || ' la voie indiquée'}`;
+  if (maneuver.type === 'turn' || modifier) {
+    return `Tournez ${direction || 'dans la direction indiquée'}${street}`;
+  }
+  if (maneuver.type === 'depart') return `Démarrez${street}`;
+  return `Continuez${direction ? ` ${direction}` : ''}${street || ' tout droit'}`;
+}
+
 export function countComplexTurns(route) {
   if (!route?.legs) return 0;
   return route.legs.flatMap((leg) => leg.steps).filter((step) => {

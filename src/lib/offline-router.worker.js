@@ -29,6 +29,7 @@ self.addEventListener('message', async (event) => {
         end: waypoints[index + 1],
         regions: event.data.regions,
         costing,
+        costingOptions: event.data.costingOptions,
       }));
     }
     self.postMessage(combineOfflineRouteSegments(segments));

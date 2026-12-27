@@ -32,6 +32,9 @@ export function buildRoadSafetyQuery(coordinates) {
     const point = `${latitude.toFixed(5)},${longitude.toFixed(5)}`;
     return [
       `node(around:${cameraRadius},${point})["highway"="speed_camera"];`,
+      `node(around:${roadRadius},${point})["traffic_sign"~"(^|;)(BE:)?B17(;|$)"];`,
+      `node(around:${roadRadius},${point})["traffic_sign:forward"~"(^|;)(BE:)?B17(;|$)"];`,
+      `node(around:${roadRadius},${point})["traffic_sign:backward"~"(^|;)(BE:)?B17(;|$)"];`,
       `way(around:${roadRadius},${point})["highway"]["maxspeed"];`,
       `way(around:${roadRadius},${point})["highway"~"^(motorway|motorway_link)$"];`,
     ];
@@ -170,7 +173,32 @@ export function analyzeRoadSafety(coordinates, elements) {
     })
     .filter(Boolean);
 
-  return { zones, cameras };
+  const prioritySigns = elements
+    .filter((element) => {
+      const tags = element.tags ?? {};
+      return (
+        element.type === 'node' &&
+        Number.isFinite(element.lon) &&
+        Number.isFinite(element.lat) &&
+        ['traffic_sign', 'traffic_sign:forward', 'traffic_sign:backward'].some((key) => (
+          /(^|[;,\s])(?:BE:)?B17($|[;,\s])/i.test(tags[key] ?? '')
+        ))
+      );
+    })
+    .map((element) => {
+      const projection = projectCameraToRoute(element, coordinates);
+      return projection && projection.distanceMeters <= 60
+        ? {
+          id: element.id,
+          longitude: element.lon,
+          latitude: element.lat,
+          distanceAlongMeters: projection.distanceAlongMeters,
+        }
+        : null;
+    })
+    .filter(Boolean);
+
+  return { zones, cameras, prioritySigns };
 }
 
 export async function fetchRoadSafetyData(coordinates, { signal } = {}) {

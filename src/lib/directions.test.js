@@ -17,6 +17,19 @@ describe('Valhalla directions helpers', () => {
     );
   });
 
+  it('can ask Valhalla to favor bicycle-friendly roads', () => {
+    expect(buildValhallaRequest(
+      [[4.35, 50.85], [4.36, 50.86]],
+      'bicycle',
+      { preferCyclingInfrastructure: true },
+    ).costing_options).toEqual({ bicycle: { use_roads: 0.15 } });
+    expect(buildValhallaRequest(
+      [[4.35, 50.85], [4.36, 50.86]],
+      'bicycle',
+      { preferCyclingInfrastructure: false },
+    )).not.toHaveProperty('costing_options');
+  });
+
   it('normalizes multi-leg Valhalla geometry, distances and instructions', () => {
     const route = normalizeValhallaRoute({
       trip: {

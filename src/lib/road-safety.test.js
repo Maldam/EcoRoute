@@ -21,6 +21,7 @@ describe('road safety helpers', () => {
     const query = buildRoadSafetyQuery([[4, 50], [4.1, 50.1]]);
 
     expect(query).toContain('"highway"="speed_camera"');
+    expect(query).toContain('B17');
     expect(query).toContain('"maxspeed"');
     expect(query).toContain('motorway_link');
   });
@@ -47,11 +48,26 @@ describe('road safety helpers', () => {
         lat: 50.01,
         tags: { highway: 'speed_camera' },
       },
+      {
+        type: 'node',
+        id: 14,
+        lon: 4.005,
+        lat: 50.0001,
+        tags: { traffic_sign: 'BE:B17' },
+      },
+      {
+        type: 'node',
+        id: 15,
+        lon: 4.005,
+        lat: 50.01,
+        tags: { traffic_sign: 'BE:B17' },
+      },
     ]);
 
     expect(data.zones.every((zone) => zone.highway === 'motorway')).toBe(true);
     expect(data.zones[0].speedLimitKmh).toBe(120);
     expect(data.cameras.map((camera) => camera.id)).toEqual([12]);
+    expect(data.prioritySigns.map((sign) => sign.id)).toEqual([14]);
   });
 
   it('adjusts the estimated route duration for the selected motorway speed', () => {

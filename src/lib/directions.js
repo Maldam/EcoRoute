@@ -1,7 +1,11 @@
 const VALHALLA_ROUTE_URL = 'https://valhalla1.openstreetmap.de/route';
 const VALID_COSTINGS = new Set(['bicycle', 'pedestrian']);
 
-export function buildValhallaRequest(waypoints, costing) {
+export function buildValhallaRequest(
+  waypoints,
+  costing,
+  { preferCyclingInfrastructure = false } = {},
+) {
   if (!VALID_COSTINGS.has(costing)) {
     throw new Error('Mode de déplacement Valhalla invalide.');
   }
@@ -16,12 +20,16 @@ export function buildValhallaRequest(waypoints, costing) {
   ) {
     throw new Error('Points de passage invalides pour le calcul de l’itinéraire.');
   }
-  return {
+  const request = {
     locations: waypoints.map(([lon, lat]) => ({ lon, lat })),
     costing,
     units: 'kilometers',
     directions_options: { language: 'fr-FR' },
   };
+  if (costing === 'bicycle' && preferCyclingInfrastructure) {
+    request.costing_options = { bicycle: { use_roads: 0.15 } };
+  }
+  return request;
 }
 
 function decodePolyline6(encoded) {
@@ -100,11 +108,17 @@ export function normalizeValhallaRoute(data) {
   };
 }
 
-export async function fetchValhallaRoute(waypoints, costing, { signal } = {}) {
+export async function fetchValhallaRoute(
+  waypoints,
+  costing,
+  { signal, preferCyclingInfrastructure = false } = {},
+) {
   const response = await fetch(VALHALLA_ROUTE_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(buildValhallaRequest(waypoints, costing)),
+    body: JSON.stringify(buildValhallaRequest(waypoints, costing, {
+      preferCyclingInfrastructure,
+    })),
     signal,
   });
   let data;

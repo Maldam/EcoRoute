@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte';
+  import { fade, slide } from 'svelte/transition';
   import L from 'leaflet';
   import * as protomapsL from 'protomaps-leaflet';
   import '@tomickigrzegorz/leaflet-rotate';
@@ -10,6 +11,8 @@
     enrichRoutes,
     formatDistance,
     formatDuration,
+    formatManeuverInstruction,
+    getNextRouteStep,
     polylineLengthMeters,
     remainingRouteProgress,
   } from './lib/route.js';
@@ -21,8 +24,10 @@
   } from './lib/road-safety.js';
   import {
     fetchCyclingInfrastructure,
+    fetchCyclingInfrastructureInArea,
   } from './lib/cycling.js';
   import { fetchValhallaRoute } from './lib/directions.js';
+  import { fetchParkAndRide } from './lib/parking.js';
   import {
     buildPhotonSearchUrl,
     extractHouseNumber,
@@ -56,6 +61,7 @@
   let locationMarker;
   let destinationMarker;
   let roadSafetyLayer;
+  let parkAndRideLayer;
   let locatingForRoute = false;
   let lastHeading = null;
   let headingUp = true;
@@ -69,6 +75,7 @@
   let roadSafetyStatus = '';
   let roadSafetyZones = [];
   let roadSafetyCameras = [];
+  let rightPrioritySigns = [];
   let roadSafetyRequestId = 0;
   let roadSafetyController;
   let roadSafetyTimeout;
@@ -76,6 +83,18 @@
   let cyclingStatus = '';
   let cyclingController;
   let cyclingRequestId = 0;
+  let cyclingViewportTimer;
+  let parkAndRideController;
+  let parkAndRideRequestId = 0;
+  let parkAndRideTimer;
+  let parkAndRideStatus = '';
+  let showParkAndRide = loadJson('ecoroute-show-park-and-ride', true);
+  let preferCyclingInfrastructure = loadJson('ecoroute-prefer-cycle-routes', true);
+  let wakeLock = null;
+  let wakeLockRequestId = 0;
+  let wakeLockStatus = '';
+  let showMapUnfold = false;
+  let mapUnfoldTimer;
   let rerouting = false;
   let searchTimers = {};
   let searchVersions = {};
@@ -105,6 +124,7 @@
   let savedPlaceResults = [];
   let showSavedPlaceForm = false;
   let navStep = null;
+  let navStepDistanceMeters = 0;
   let mode = 'fast';
   let travelMode = loadJson('ecoroute-travel-mode', 'car');
   let sensitivity = 'intermediate';
@@ -128,6 +148,8 @@
   if (!Array.isArray(savedPlaces)) savedPlaces = [];
   if (!Array.isArray(addressCache)) addressCache = [];
   if (!TRAVEL_MODES.includes(travelMode)) travelMode = 'car';
+  if (typeof showParkAndRide !== 'boolean') showParkAndRide = true;
+  if (typeof preferCyclingInfrastructure !== 'boolean') preferCyclingInfrastructure = true;
 
   const defaultVehicle = {
     name: 'Voiture actuelle',
@@ -173,7 +195,9 @@
     );
     onlineBasemapLayer.addTo(map);
     roadSafetyLayer = L.layerGroup().addTo(map);
+    parkAndRideLayer = L.layerGroup().addTo(map);
     map.on('click', (event) => onMapClick(event));
+    map.on('moveend', scheduleMapOverlayRefresh);
     tomTomApiKey = getTomTomApiKey();
     try {
       trafficCache = readTrafficCache();
@@ -185,6 +209,7 @@
       error = cacheError.message;
     }
     window.addEventListener('online', onNetworkRestored);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     trafficRefreshTimer = window.setInterval(() => {
       if (
         isNavigating &&
@@ -198,13 +223,24 @@
       }
     }, TRAFFIC_REFRESH_INTERVAL);
     refreshOfflineStatus();
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      showMapUnfold = true;
+      mapUnfoldTimer = window.setTimeout(() => { showMapUnfold = false; }, 2100);
+    }
+    scheduleMapOverlayRefresh();
     window.requestAnimationFrame(() => map.invalidateSize());
     return () => {
       if (watchId) navigator.geolocation.clearWatch(watchId);
       window.removeEventListener('online', onNetworkRestored);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.clearInterval(trafficRefreshTimer);
+      window.clearTimeout(cyclingViewportTimer);
+      window.clearTimeout(parkAndRideTimer);
+      window.clearTimeout(mapUnfoldTimer);
       downloadController?.abort();
       cyclingController?.abort();
+      parkAndRideController?.abort();
+      releaseScreenWakeLock();
       map?.remove();
     };
   });
@@ -489,6 +525,156 @@
     saveJson('ecoroute-travel-mode', travelMode);
     clearCalculatedRoutes();
     cyclingStatus = '';
+    scheduleMapOverlayRefresh();
+  }
+
+  function getCurrentMapBounds() {
+    const bounds = map.getBounds();
+    return {
+      south: bounds.getSouth(),
+      west: bounds.getWest(),
+      north: bounds.getNorth(),
+      east: bounds.getEast(),
+    };
+  }
+
+  function scheduleMapOverlayRefresh() {
+    if (!map || isNavigating) return;
+    window.clearTimeout(cyclingViewportTimer);
+    window.clearTimeout(parkAndRideTimer);
+    if (travelMode === 'bicycle' && !selectedRoute) {
+      cyclingViewportTimer = window.setTimeout(refreshCyclingViewport, 400);
+    }
+    if (showParkAndRide) {
+      parkAndRideTimer = window.setTimeout(refreshParkAndRide, 500);
+    }
+  }
+
+  function toggleParkAndRide(event) {
+    showParkAndRide = event.currentTarget.checked;
+    saveJson('ecoroute-show-park-and-ride', showParkAndRide);
+    if (showParkAndRide) refreshParkAndRide();
+    else {
+      parkAndRideController?.abort();
+      parkAndRideRequestId += 1;
+      parkAndRideLayer?.clearLayers();
+      parkAndRideStatus = 'Affichage des P+R désactivé.';
+    }
+  }
+
+  function updateCyclingPreference(event) {
+    preferCyclingInfrastructure = event.currentTarget.checked;
+    saveJson('ecoroute-prefer-cycle-routes', preferCyclingInfrastructure);
+    if (travelMode === 'bicycle' && selectedRoute && destination) {
+      if (trafficRefreshInProgress) {
+        status = 'La préférence sera appliquée au prochain calcul.';
+      } else {
+        calculateRoutes({ useCurrentPosition: originIsCurrentLocation });
+      }
+    }
+  }
+
+  async function refreshParkAndRide() {
+    if (!map || !parkAndRideLayer) return;
+    if (!showParkAndRide) {
+      parkAndRideLayer.clearLayers();
+      return;
+    }
+    if (!navigator.onLine) {
+      parkAndRideStatus = 'Les données P+R nécessitent une connexion.';
+      return;
+    }
+    if (map.getZoom() < 11) {
+      parkAndRideLayer.clearLayers();
+      parkAndRideStatus = 'Zoomez sur une ville pour afficher les P+R.';
+      return;
+    }
+
+    parkAndRideController?.abort();
+    const requestId = ++parkAndRideRequestId;
+    const controller = new AbortController();
+    parkAndRideController = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 30000);
+    parkAndRideStatus = 'Recherche des parkings relais…';
+    try {
+      const parkings = await fetchParkAndRide(getCurrentMapBounds(), {
+        signal: controller.signal,
+      });
+      if (requestId !== parkAndRideRequestId) return;
+      parkAndRideLayer.clearLayers();
+      for (const parking of parkings) {
+        const icon = L.divIcon({
+          className: parking.freeWithTransit
+            ? 'park-and-ride-icon free'
+            : 'park-and-ride-icon',
+          html: '<span aria-hidden="true">P</span>',
+          iconSize: [32, 32],
+          iconAnchor: [16, 16],
+        });
+        const popup = document.createElement('div');
+        const title = document.createElement('strong');
+        title.textContent = parking.name;
+        const fee = document.createElement('p');
+        fee.textContent = parking.feeText;
+        const source = document.createElement('small');
+        source.textContent = 'Données OpenStreetMap; vérifiez les règles sur place.';
+        popup.append(title, fee, source);
+        L.marker([parking.latitude, parking.longitude], {
+          icon,
+          title: parking.name,
+        }).bindPopup(popup).addTo(parkAndRideLayer);
+      }
+      parkAndRideStatus = `${parkings.length} P+R trouvés · gratuité signalée uniquement si les données OSM la confirment.`;
+    } catch (requestError) {
+      if (requestId !== parkAndRideRequestId) return;
+      parkAndRideStatus = `Données des P+R indisponibles : ${requestError.message}`;
+    } finally {
+      window.clearTimeout(timeout);
+      if (parkAndRideController === controller) parkAndRideController = null;
+    }
+  }
+
+  async function requestScreenWakeLock() {
+    const requestId = ++wakeLockRequestId;
+    if (!navigator.wakeLock?.request) {
+      wakeLockStatus = 'Ce navigateur ne peut pas empêcher l’écran de s’éteindre.';
+      return;
+    }
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      if (requestId !== wakeLockRequestId || !isNavigating) {
+        await lock.release();
+        return;
+      }
+      wakeLock = lock;
+      wakeLockStatus = 'Écran maintenu allumé';
+      lock.addEventListener('release', () => {
+        if (wakeLock !== lock) return;
+        wakeLock = null;
+        if (isNavigating && document.visibilityState === 'visible') {
+          window.setTimeout(() => requestScreenWakeLock(), 0);
+        }
+      });
+    } catch (requestError) {
+      wakeLockStatus = `Maintien de l’écran indisponible : ${requestError.message}`;
+    }
+  }
+
+  function releaseScreenWakeLock() {
+    wakeLockRequestId += 1;
+    const lock = wakeLock;
+    wakeLock = null;
+    if (lock) {
+      lock.release().catch((releaseError) => {
+        wakeLockStatus = `Libération du verrouillage d’écran impossible : ${releaseError.message}`;
+      });
+    }
+  }
+
+  function onVisibilityChange() {
+    if (isNavigating && document.visibilityState === 'visible' && !wakeLock) {
+      requestScreenWakeLock();
+    }
   }
 
   function searchOrigin() {
@@ -757,6 +943,7 @@
     roadSafetyStatus = '';
     roadSafetyZones = [];
     roadSafetyCameras = [];
+    rightPrioritySigns = [];
     roadSafetyRequestId += 1;
     roadSafetyController?.abort();
     window.clearTimeout(roadSafetyTimeout);
@@ -779,6 +966,7 @@
   }
 
   function onNetworkRestored() {
+    scheduleMapOverlayRefresh();
     if (
       isNavigating &&
       travelMode === 'car' &&
@@ -924,7 +1112,9 @@
     status = 'Calcul des itinéraires…';
     try {
       if (travelMode !== 'car') {
-        routes = [await fetchValhallaRoute(routeWaypoints, travelMode)];
+        routes = [await fetchValhallaRoute(routeWaypoints, travelMode, {
+          preferCyclingInfrastructure,
+        })];
         chooseRoute(routes[0]);
         status = travelMode === 'bicycle'
           ? 'Itinéraire vélo trouvé'
@@ -973,8 +1163,6 @@
       status = trafficRefresh
         ? 'Itinéraire réactualisé'
         : `${routes.length} itinéraire${routes.length > 1 ? 's' : ''} trouvé${routes.length > 1 ? 's' : ''}`;
-      if (isNavigating) navStep = selectedRoute.raw.legs[0]?.steps[0] ?? null;
-
       if (usedTomTom) {
         const shouldRefreshIncidents = (
           !trafficRefresh ||
@@ -1045,6 +1233,9 @@
           waypoints: routeWaypoints,
           regions: ['BE'],
           costing: travelMode === 'car' ? 'auto' : travelMode,
+          costingOptions: travelMode === 'bicycle' && preferCyclingInfrastructure
+            ? { bicycle: { use_roads: 0.15 } }
+            : undefined,
         });
       });
       routes = [createOfflineRoute(result)];
@@ -1075,6 +1266,7 @@
     routeProgressIndex = 0;
     roadSafetyZones = [];
     roadSafetyCameras = [];
+    rightPrioritySigns = [];
     currentSpeedLimit = null;
     nextSpeedCamera = null;
     roadSafetyLayer.clearLayers();
@@ -1110,10 +1302,64 @@
       const bounds = L.latLngBounds(
         route.raw.geometry.coordinates.map((coordinate) => [coordinate[1], coordinate[0]]),
       );
-      map.fitBounds(bounds, { padding: [70, 70], maxZoom: 15 });
+      map.fitBounds(bounds, { padding: [70, 70], maxZoom: 15, animate: true, duration: 0.45 });
     }
-    if (travelMode === 'car') refreshRoadSafety(route);
+    refreshRoadSafety(route);
     if (travelMode === 'bicycle') refreshCyclingNetwork(route);
+  }
+
+  function renderCyclingNetwork(network) {
+    if (!cyclingNetworkLayer) {
+      cyclingNetworkLayer = L.geoJSON(network, {
+        style: (feature) => ({
+          color: feature.properties.kind === 'cycleway' ? '#ec4899' : '#7e22ce',
+          weight: feature.properties.kind === 'cycleway' ? 5 : 4,
+          opacity: 0.9,
+        }),
+        onEachFeature: (feature, layer) => {
+          if (feature.properties.name) layer.bindPopup(feature.properties.name);
+        },
+      }).addTo(map);
+    } else {
+      cyclingNetworkLayer.clearLayers();
+      cyclingNetworkLayer.addData(network);
+    }
+  }
+
+  async function refreshCyclingViewport() {
+    if (!map || travelMode !== 'bicycle' || selectedRoute) return;
+    cyclingController?.abort();
+    const requestId = ++cyclingRequestId;
+    if (!navigator.onLine) {
+      cyclingStatus = 'Hors ligne : les couches vélo détaillées nécessitent une connexion.';
+      return;
+    }
+    if (map.getZoom() < 11) {
+      cyclingNetworkLayer?.clearLayers();
+      cyclingStatus = 'Zoomez sur la carte pour identifier les pistes et itinéraires vélo.';
+      return;
+    }
+    const controller = new AbortController();
+    cyclingController = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 30000);
+    cyclingStatus = 'Recherche des pistes cyclables autour de la carte…';
+    try {
+      const network = await fetchCyclingInfrastructureInArea(
+        getCurrentMapBounds(),
+        { signal: controller.signal },
+      );
+      if (requestId !== cyclingRequestId) return;
+      renderCyclingNetwork(network);
+      cyclingStatus = network.features.length
+        ? `${network.truncated ? 'Au moins ' : ''}${network.features.length} tronçons cyclables dans la zone affichée${network.truncated ? ' (affichage limité pour la fluidité)' : ''}`
+        : 'Aucun itinéraire cyclable répertorié dans cette zone.';
+    } catch (requestError) {
+      if (requestId !== cyclingRequestId) return;
+      cyclingStatus = `Réseau cyclable indisponible : ${requestError.message}`;
+    } finally {
+      window.clearTimeout(timeout);
+      if (cyclingController === controller) cyclingController = null;
+    }
   }
 
   async function refreshCyclingNetwork(route) {
@@ -1137,20 +1383,7 @@
         { signal: controller.signal },
       );
       if (requestId !== cyclingRequestId) return;
-      if (!cyclingNetworkLayer) {
-        cyclingNetworkLayer = L.geoJSON(network, {
-          style: (feature) => ({
-            color: feature.properties.kind === 'cycleway' ? '#ec4899' : '#7e22ce',
-            weight: feature.properties.kind === 'cycleway' ? 5 : 4,
-            opacity: 0.9,
-          }),
-          onEachFeature: (feature, layer) => {
-            if (feature.properties.name) layer.bindPopup(feature.properties.name);
-          },
-        }).addTo(map);
-      } else {
-        cyclingNetworkLayer.addData(network);
-      }
+      renderCyclingNetwork(network);
       cyclingStatus = network.features.length
         ? `${network.features.length} tronçons cyclables répertoriés`
         : 'Aucun RAVeL ou tronçon cyclable répertorié près du trajet.';
@@ -1250,11 +1483,12 @@
     roadSafetyCameras = analysis.cameras.sort(
       (first, second) => first.distanceAlongMeters - second.distanceAlongMeters,
     );
+    rightPrioritySigns = analysis.prioritySigns;
     setEstimatedRouteDuration(route);
     renderRoadSafetyCameras();
     if (selectedRoute?.id === route.id && origin) updateRemainingRoute(origin);
     const speedLimitCount = roadSafetyZones.filter((zone) => zone.speedLimitKmh).length;
-    roadSafetyStatus += ` · ${speedLimitCount} zones de vitesse, ${roadSafetyCameras.length} radars fixes`;
+    roadSafetyStatus += ` · ${speedLimitCount} zones de vitesse, ${roadSafetyCameras.length} radars fixes, ${rightPrioritySigns.length} priorités de droite`;
   }
 
   function renderRoadSafetyCameras() {
@@ -1271,6 +1505,20 @@
         title: 'Radar fixe — OpenStreetMap',
       })
         .bindPopup('Radar fixe répertorié dans OpenStreetMap')
+        .addTo(roadSafetyLayer);
+    }
+    const priorityIcon = L.divIcon({
+      className: 'right-priority-icon',
+      html: '<span aria-hidden="true">↗</span>',
+      iconSize: [30, 30],
+      iconAnchor: [15, 15],
+    });
+    for (const sign of rightPrioritySigns) {
+      L.marker([sign.latitude, sign.longitude], {
+        icon: priorityIcon,
+        title: 'Priorité de droite — panneau B17 répertorié',
+      })
+        .bindPopup('Panneau B17 : priorité de droite répertoriée dans OpenStreetMap.')
         .addTo(roadSafetyLayer);
     }
   }
@@ -1353,6 +1601,18 @@
       remaining.remainingFraction;
     const routeGeometryDistance = polylineLengthMeters(selectedRoute.raw.geometry.coordinates);
     const travelledDistance = routeGeometryDistance * (1 - remaining.remainingFraction);
+    if (isNavigating) {
+      const nextStep = getNextRouteStep(
+        selectedRoute.raw,
+        selectedRoute.distance * (1 - remaining.remainingFraction),
+      );
+      const previousStep = navStep;
+      navStep = nextStep?.step ?? null;
+      navStepDistanceMeters = nextStep?.distanceMeters ?? 0;
+      if (navStep && navStep !== previousStep) {
+        announceStep(navStep, navStepDistanceMeters);
+      }
+    }
     const currentZone = roadSafetyZones.reduce((nearest, zone) => (
       !nearest || Math.abs(zone.distanceAlongMeters - travelledDistance) <
         Math.abs(nearest.distanceAlongMeters - travelledDistance)
@@ -1394,8 +1654,10 @@
     isNavigating = true;
     showNavigationDetails = false;
     activeTab = '';
-    navStep = selectedRoute.raw.legs[0]?.steps[0] ?? null;
+    navStep = null;
+    navStepDistanceMeters = 0;
     routeProgressIndex = 0;
+    requestScreenWakeLock();
     if (origin) {
       updateRemainingRoute(origin);
       map.setView([origin[1], origin[0]], 17);
@@ -1403,7 +1665,6 @@
         map.setHeading(lastHeading, { ease: 0.25, deadzone: 2 });
       }
     }
-    announceStep(navStep);
     status = 'Navigation active';
     watchId = navigator.geolocation?.watchPosition(
       (position) => {
@@ -1438,6 +1699,8 @@
     isNavigating = false;
     showNavigationDetails = false;
     navStep = null;
+    navStepDistanceMeters = 0;
+    releaseScreenWakeLock();
     status = 'Navigation arrêtée';
     headingUp = true;
     map.stopHeadingUp();
@@ -1446,11 +1709,11 @@
     watchId = null;
   }
 
-  function announceStep(step) {
+  function announceStep(step, distanceMeters = navStepDistanceMeters) {
     if (!step || !('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(new SpeechSynthesisUtterance(
-      `${step.maneuver?.instruction ?? 'Continuez'}, ${formatDistance(step.distance)}.`,
+      `${formatManeuverInstruction(step)}, dans ${formatDistance(distanceMeters)}.`,
     ));
   }
 
@@ -1491,10 +1754,23 @@
 
 <main class:driving={isNavigating}>
   <div bind:this={mapElement} class="map" aria-label="Carte interactive"></div>
+  {#if showMapUnfold}
+    <div class="map-unfold" aria-hidden="true">
+      <div class="map-fold-sheet">
+        {#each [0, 1, 2, 3, 4, 5, 6, 7] as fold}
+          <div
+            class="map-fold-panel"
+            style={`--fold-row-angle: ${fold < 4 ? '-82deg' : '82deg'}; --fold-column-angle: ${fold % 4 < 2 ? '-82deg' : '82deg'}; --fold-delay: ${fold % 4 === 0 ? 0 : fold % 4 === 1 ? 320 : 640}ms;`}
+          ></div>
+        {/each}
+      </div>
+    </div>
+  {/if}
   {#if isNavigating}
     <button
       type="button"
       class="compass-button"
+      transition:fade={{ duration: 180 }}
       on:click={toggleMapOrientation}
       aria-label={headingUp ? 'Afficher la carte orientée vers le nord' : 'Suivre la direction du véhicule'}
       title={headingUp ? 'Afficher le nord en haut' : 'Suivre la direction du véhicule'}
@@ -1504,8 +1780,8 @@
     </button>
   {/if}
   {#if isNavigating}
-    <div class="navigation-overlay" role="region" aria-label="Informations de navigation">
-      {#if error}<div class="error" role="alert">{error}</div>{/if}
+    <div class="navigation-overlay" role="region" aria-label="Informations de navigation" transition:fade={{ duration: 180 }}>
+      {#if error}<div class="error" role="alert" transition:fade={{ duration: 140 }}>{error}</div>{/if}
       <div class="navigation-top">
         <button
           type="button"
@@ -1514,10 +1790,13 @@
           aria-label={showNavigationDetails ? 'Masquer les détails de navigation' : 'Afficher les détails de navigation'}
           on:click={() => showNavigationDetails = !showNavigationDetails}
         >
-          <span class="navigation-distance">{navStep ? formatDistance(navStep.distance) : '…'}</span>
+          <span class="navigation-distance" aria-label="Distance au prochain changement">
+            {navStep ? formatDistance(navStepDistanceMeters) : '…'}
+          </span>
           <span class="navigation-instruction">
-            <strong>{navStep?.maneuver?.instruction ?? 'Navigation en cours'}</strong>
+            <strong>{navStep ? formatManeuverInstruction(navStep) : 'Navigation en cours'}</strong>
             <small>{status}</small>
+            {#if wakeLockStatus}<small class="wake-lock-status" aria-live="polite">{wakeLockStatus}</small>{/if}
           </span>
           <span class="navigation-expand" aria-hidden="true">{showNavigationDetails ? '−' : '+'}</span>
         </button>
@@ -1548,14 +1827,18 @@
         </div>
       {/if}
       {#if showNavigationDetails}
-        <div class="navigation-details">
+        <div class="navigation-details" transition:slide={{ duration: 180 }}>
           <div>
             <small>Trajet restant</small>
             <strong>{formatDistance(remainingDistanceMeters)} · environ {formatDuration(remainingDurationSeconds)}</strong>
             <small>Arrivée estimée à {formatArrivalTime(remainingDurationSeconds)}</small>
           </div>
           {#if navStep}
-            <button type="button" class="navigation-speak" on:click={() => announceStep(navStep)}>
+            <button
+              type="button"
+              class="navigation-speak"
+              on:click={() => announceStep(navStep, navStepDistanceMeters)}
+            >
               🔊 Répéter l’instruction
             </button>
           {/if}
@@ -1586,7 +1869,7 @@
       {/if}
     </header>
 
-    {#if error}<div class="error" role="alert">{error}</div>{/if}
+    {#if error}<div class="error" role="alert" transition:fade={{ duration: 140 }}>{error}</div>{/if}
 
     {#if !isNavigating && activeTab === 'settings'}
       <section class="offline-card" aria-label="Navigation hors ligne">
@@ -1642,6 +1925,41 @@
         {/if}
       </section>
 
+      {#if travelMode === 'bicycle'}
+        <section class="offline-card cycling-preference" aria-label="Préférences vélo">
+          <label class="offline-toggle">
+            <input
+              type="checkbox"
+              checked={preferCyclingInfrastructure}
+              on:change={updateCyclingPreference}
+            />
+            Privilégier les itinéraires vélo
+          </label>
+          <small>
+            Activé par défaut : le calcul favorise les routes adaptées au vélo, dont les pistes
+            et voies cyclables. Désactivez-le pour un itinéraire vélo plus direct, sans cette
+            préférence. La qualité dépend des données cartographiques.
+          </small>
+        </section>
+      {/if}
+
+      <section class="offline-card park-and-ride-settings" aria-label="Parkings relais">
+        <label class="offline-toggle">
+          <input
+            type="checkbox"
+            checked={showParkAndRide}
+            on:change={toggleParkAndRide}
+          />
+          Afficher les parkings relais (P+R)
+        </label>
+        <span>{parkAndRideStatus || 'Affichés sur la carte à partir du niveau de zoom 11.'}</span>
+        <small>
+          La gratuité n’est indiquée que si elle est renseignée dans OpenStreetMap; les conditions
+          liées aux transports en commun peuvent varier selon l’exploitant. Vérifiez les règles
+          affichées sur place. © OpenStreetMap contributors · ODbL
+        </small>
+      </section>
+
       {#if travelMode === 'car'}
       <section class="offline-card traffic-card" aria-label="Informations de circulation">
         <div class="info-heading">
@@ -1670,12 +1988,13 @@
       </section>
 
       <section class="offline-card road-safety-card" aria-label="Limites de vitesse et radars fixes">
-        <strong>Limites de vitesse et radars fixes</strong>
+        <strong>Limites, radars et priorité de droite</strong>
         <span>{roadSafetyStatus || 'Calculés après le choix d’un itinéraire.'}</span>
         <small>
           Données communautaires OpenStreetMap : elles peuvent être incomplètes ou anciennes.
-          Les points du trajet sont transmis à Overpass pour la recherche et les résultats sont
-          conservés localement. Respectez toujours les panneaux routiers. © OpenStreetMap contributors · ODbL
+          Les panneaux B17 connus sont marqués en orange sur la carte. Les points du trajet sont
+          transmis à Overpass et les résultats sont conservés localement. Respectez toujours les
+          panneaux routiers. © OpenStreetMap contributors · ODbL
         </small>
       </section>
 
@@ -1721,7 +2040,7 @@
                 placeholder="Rue de la Loi 16, Bruxelles"
               />
               {#if savedPlaceResults.length}
-                <ul>
+                <ul transition:fade={{ duration: 120 }}>
                   {#each savedPlaceResults as result}
                     <li><button type="button" on:click={() => chooseSavedPlaceAddress(result)}>{result.label}</button></li>
                   {/each}
@@ -1814,7 +2133,7 @@
                 aria-label="Adresse de départ"
               />
               {#if originSearchResults.length}
-                <ul>
+                <ul transition:fade={{ duration: 120 }}>
                   {#each originSearchResults as result}
                     <li><button type="button" on:click={() => chooseOrigin(result)}>{result.label}</button></li>
                   {/each}
@@ -1860,7 +2179,7 @@
                   aria-label={`Adresse de l’arrêt ${index + 1}`}
                 />
                 {#if stop.searchResults.length}
-                  <ul>
+                  <ul transition:fade={{ duration: 120 }}>
                     {#each stop.searchResults as result}
                       <li><button type="button" on:click={() => chooseStopResult(stop.id, result)}>{result.label}</button></li>
                     {/each}
@@ -2001,11 +2320,12 @@
         ><span aria-hidden="true">🚶</span> À pied</button>
       </div>
       {#if travelMode === 'bicycle'}
-        <div class="cycling-legend" aria-live="polite">
-          <span><i class="cycling-route-key"></i>RAVeL et itinéraires vélo</span>
+        <div class="cycling-legend" aria-live="polite" transition:slide={{ duration: 180 }}>
+          <span><i class="cycling-route-key"></i>RAVeL et itinéraires vélo près du trajet</span>
           <span><i class="cycling-path-key"></i>Pistes cyclables</span>
-          <small>{cyclingStatus || 'Affichés sur la carte après le calcul du trajet.'}</small>
-          <small>Données OpenStreetMap parfois incomplètes; le trajet est transmis à Overpass.</small>
+          <span><i class="priority-road-key"></i>Priorité de droite B17 (orange)</span>
+          <small>{cyclingStatus || 'Le réseau cyclable est recherché dès le choix du vélo.'}</small>
+          <small>Les RAVeL sont identifiés le long du trajet calculé; les pistes de la zone apparaissent dès le choix du vélo. Données OpenStreetMap parfois incomplètes.</small>
         </div>
       {/if}
     {/if}
@@ -2039,7 +2359,7 @@
     {/if}
 
     {#if routes.length}
-      <div class="routes">
+      <div class="routes" transition:slide={{ duration: 180 }}>
         {#each routes as route}
           <button type="button" class:selected={selectedRoute?.id === route.id} on:click={() => chooseRoute(route)}>
             <strong>{formatDuration(route.estimatedDuration ?? route.duration)} · {formatDistance(route.distance)}</strong>

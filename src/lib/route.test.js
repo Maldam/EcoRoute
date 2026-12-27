@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   countComplexTurns,
+  formatManeuverInstruction,
   formatDistance,
   formatDuration,
+  getNextRouteStep,
   haversineMeters,
   remainingRouteProgress,
   remainingRouteCoordinates,
@@ -47,6 +49,33 @@ describe('route helpers', () => {
 
     expect(remaining.index).toBe(2);
     expect(remaining.coordinates[0][0]).toBe(2);
+  });
+
+  it('reports the next maneuver and its remaining distance', () => {
+    const route = {
+      legs: [{
+        steps: [
+          { distance: 100, maneuver: { instruction: 'Continuez tout droit' } },
+          { distance: 250, maneuver: { type: 'turn', modifier: 'right' }, name: 'Rue du Parc' },
+          { distance: 150, maneuver: { instruction: 'Arrivée à destination' } },
+        ],
+      }],
+    };
+
+    expect(getNextRouteStep(route, 0)).toEqual({
+      step: route.legs[0].steps[1],
+      distanceMeters: 100,
+    });
+    expect(getNextRouteStep(route, 145)).toEqual({
+      step: route.legs[0].steps[2],
+      distanceMeters: 205,
+    });
+    expect(formatManeuverInstruction(route.legs[0].steps[1])).toBe(
+      'Tournez à droite sur Rue du Parc',
+    );
+    expect(formatManeuverInstruction({
+      maneuver: { type: 'turn', modifier: 'slight right' },
+    })).toBe('Tournez légèrement à droite');
   });
 
   it('calculates the untravelled fraction from the projected position', () => {
