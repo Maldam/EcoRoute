@@ -358,7 +358,7 @@
     isStartupCoverFolding = false;
     isMapOpening = true;
     startupStatus = 'Ouverture de la carte…';
-    await waitForStartupPhase(1400);
+    await waitForStartupPhase(1800);
     isMapOpening = false;
   }
 
